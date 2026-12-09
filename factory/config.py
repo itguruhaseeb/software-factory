@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from .guard import DEFAULT_REGISTRIES
 
 
 @dataclass
@@ -20,6 +22,7 @@ class Config:
     model: str | None = None                # None uses the SDK default (the latest model)
     merge: str = "branch"                   # "branch": leave a branch for a PR. "local": merge into the base branch.
     base_branch: str = "main"
+    allowed_registries: list[str] = field(default_factory=lambda: list(DEFAULT_REGISTRIES))  # package hosts installs may use
 
     @classmethod
     def load(cls, repo: Path) -> "Config":
