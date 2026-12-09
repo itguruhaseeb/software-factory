@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 # Shell commands a builder may never run. Each entry is (pattern, reason).
 BLOCKED_COMMANDS: list[tuple[str, str]] = [
@@ -35,6 +36,24 @@ PROTECTED_PATHS: list[str] = [
     r"(^|/)id_(rsa|ed25519)",
 ]
 
+# Package registries a builder may install from. factory.toml can replace this
+# list with allowed_registries = [...]. A host matches itself and its subdomains.
+DEFAULT_REGISTRIES: tuple[str, ...] = (
+    "pypi.org",
+    "files.pythonhosted.org",
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+)
+
+# Ways a command can point an installer at another registry. Group 1 is the URL.
+REGISTRY_SOURCES: list[re.Pattern[str]] = [
+    re.compile(r"--(?:extra-)?index-url(?:\s+|=)(\S+)", re.IGNORECASE),
+    re.compile(r"--registry(?:\s+|=)(\S+)", re.IGNORECASE),
+    re.compile(r"\bpip3?\b[^\n;&|]*?\s-i\s+(\S+)", re.IGNORECASE),
+    re.compile(r"\b(?:PIP_INDEX_URL|PIP_EXTRA_INDEX_URL|NPM_CONFIG_REGISTRY|YARN_REGISTRY)=(\S+)", re.IGNORECASE),
+    re.compile(r"\bconfig\s+set\s+registry\s+(\S+)", re.IGNORECASE),
+]
+
 SECRET_HINTS = re.compile(r"(PROD|PRODUCTION)_[A-Z_]*(KEY|TOKEN|SECRET)|AKIA[0-9A-Z]{16}|sk-ant-[A-Za-z0-9-]{10,}")
 
 
@@ -44,14 +63,45 @@ class Verdict:
     reason: str = ""
 
 
-def check_command(command: str) -> Verdict:
+def _host(url: str) -> str:
+    url = url.strip("'\"")
+    if "://" not in url:
+        url = "//" + url
+    return (urlparse(url).hostname or "").lower()
+
+
+def _host_allowed(host: str, allowed: tuple[str, ...] | list[str]) -> bool:
+    for entry in allowed:
+        entry = entry.lower().strip().rstrip(".")
+        if host == entry or host.endswith("." + entry):
+            return True
+    return False
+
+
+def check_registries(command: str, allowed_registries: tuple[str, ...] | list[str] | None = None) -> Verdict:
+    """Block installs that point at a registry host not on the allow list."""
+    allowed = DEFAULT_REGISTRIES if allowed_registries is None else allowed_registries
+    for pattern in REGISTRY_SOURCES:
+        for match in pattern.finditer(command):
+            host = _host(match.group(1))
+            if not host or not _host_allowed(host, allowed):
+                shown = host or match.group(1)
+                return Verdict(
+                    False,
+                    f"Blocked by the factory guard: package registry {shown} is not on the allow list "
+                    "(allowed_registries in factory.toml).",
+                )
+    return Verdict(True)
+
+
+def check_command(command: str, allowed_registries: tuple[str, ...] | list[str] | None = None) -> Verdict:
     """Return a Verdict for one shell command."""
     for pattern, reason in BLOCKED_COMMANDS:
         if re.search(pattern, command, flags=re.IGNORECASE):
             return Verdict(False, f"Blocked by the factory guard: {reason}.")
     if SECRET_HINTS.search(command):
         return Verdict(False, "Blocked by the factory guard: the command touches a production secret.")
-    return Verdict(True)
+    return check_registries(command, allowed_registries)
 
 
 def check_path(path: str) -> Verdict:
@@ -66,11 +116,12 @@ def check_path(path: str) -> Verdict:
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 
 
-def check_tool(tool_name: str, tool_input: dict, read_only: bool = False) -> Verdict:
+def check_tool(tool_name: str, tool_input: dict, read_only: bool = False,
+               allowed_registries: tuple[str, ...] | list[str] | None = None) -> Verdict:
     """One entry point for every tool call.
 
     read_only=True is the inspector role: it may read and run checks,
-    but it may not change files.
+    but it may not change files. allowed_registries=None uses DEFAULT_REGISTRIES.
     """
     if tool_name in WRITE_TOOLS:
         if read_only:
@@ -80,5 +131,5 @@ def check_tool(tool_name: str, tool_input: dict, read_only: bool = False) -> Ver
         cmd = str(tool_input.get("command", ""))
         if read_only and re.search(r"(>\s*[^&\s]|\btee\b|\bsed\s+-i\b|\bgit\s+(commit|add|push)\b)", cmd):
             return Verdict(False, "Blocked: the inspector only reads. Report the problem, do not fix it.")
-        return check_command(cmd)
+        return check_command(cmd, allowed_registries)
     return Verdict(True)
