@@ -12,9 +12,10 @@ from pathlib import Path
 from .guard import check_tool
 
 
-def make_pre_tool_use(read_only: bool):
+def make_pre_tool_use(read_only: bool, allowed_registries: list[str] | None = None):
     async def pre_tool_use(input_data, tool_use_id, context):
-        verdict = check_tool(input_data.get("tool_name", ""), input_data.get("tool_input", {}) or {}, read_only)
+        verdict = check_tool(input_data.get("tool_name", ""), input_data.get("tool_input", {}) or {}, read_only,
+                             allowed_registries)
         if verdict.allowed:
             return {}
         return {
@@ -48,10 +49,11 @@ def make_post_tool_use(audit_file: Path, role: str, feature_id: str):
     return post_tool_use
 
 
-def build_hooks(audit_file: Path, role: str, feature_id: str, read_only: bool):
+def build_hooks(audit_file: Path, role: str, feature_id: str, read_only: bool,
+                allowed_registries: list[str] | None = None):
     from claude_agent_sdk import HookMatcher  # imported late so tests run without the SDK
 
     return {
-        "PreToolUse": [HookMatcher(matcher=None, hooks=[make_pre_tool_use(read_only)])],
+        "PreToolUse": [HookMatcher(matcher=None, hooks=[make_pre_tool_use(read_only, allowed_registries)])],
         "PostToolUse": [HookMatcher(matcher=None, hooks=[make_post_tool_use(audit_file, role, feature_id)])],
     }
