@@ -12,3 +12,6 @@ run_timeout_s = 3600
 # model = "claude-..."           # leave unset to use the SDK default
 merge = "branch"                  # "branch" leaves factory/<id> for a pull request; "local" merges into base_branch
 base_branch = "main"
+# Package hosts that pip, npm and yarn may install from (a host also covers its subdomains).
+# Remove the comment to replace the default list; add your private mirror here.
+# allowed_registries = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com"]
