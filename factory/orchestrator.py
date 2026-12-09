@@ -59,7 +59,7 @@ async def run_agent(role: str, task: str, cwd: Path, cfg: Config, tools: list[st
         max_turns=max_turns,
         max_budget_usd=budget,
         model=cfg.model,
-        hooks=build_hooks(audit, role, feature_id, read_only),
+        hooks=build_hooks(audit, role, feature_id, read_only, cfg.allowed_registries),
         output_format=output_format,
     )
     text, cost, structured, ok = "", 0.0, None, False
