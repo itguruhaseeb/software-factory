@@ -50,7 +50,7 @@ Start small. Point the factory at one narrow kind of work first, such as depende
 
 Prompts ask. Hooks and permissions decide. Every hard rule lives in code:
 
-- **PreToolUse** (`factory/guard.py`): blocks pushes to main, force pushes, `rm -rf` on a root or home, piping a download into a shell, live infrastructure changes, production secrets, and writes to `.env`, CI files, `factory.toml` and `.claude/` settings.
+- **PreToolUse** (`factory/guard.py`): blocks pushes to main, force pushes, `rm -rf` on a root or home, piping a download into a shell, package installs from registries not on the `allowed_registries` list, live infrastructure changes, production secrets, and writes to `.env`, CI files, `factory.toml` and `.claude/` settings.
 - **PostToolUse** (`factory/hooks.py`): writes every tool call to `.factory/audit.jsonl` with the role, feature, file and command.
 - **Read-only inspector**: the same guard denies every write the inspector tries.
 - **Tamper check**: if a builder removes, rewrites or self-passes a feature in `feature_list.json`, the run fails.
