@@ -4,7 +4,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
-Nothing yet.
+- The README, the deploy guide and the workflow that `factory init --ci github` writes now point at the release tag `v0.3.0`. Before, they pointed at `main`, because no tag existed.
 
 ## [0.3.0] - 2026-12-25
 

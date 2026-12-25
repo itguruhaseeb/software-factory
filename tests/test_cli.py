@@ -152,3 +152,14 @@ def test_claude_code_hook_blocks_and_allows(tmp_path):
     lonely = subprocess.run(["python3", "-S", str(hook)], input="{}", capture_output=True, text=True,
                             env={"CLAUDE_PROJECT_DIR": str(tmp_path), "PATH": "/usr/bin:/bin"}, cwd=tmp_path)
     assert lonely.returncode == 2 and "not installed" in lonely.stderr
+
+
+def test_docs_and_the_workflow_template_name_one_release_tag():
+    """A team copies these lines. They must all pin the same released version, never a moving branch."""
+    import re
+    root = Path(__file__).resolve().parent.parent
+    files = ["README.md", "docs/deploy.md", "factory/templates/factory.yml"]
+    refs = {f: set(re.findall(r"itguruhaseeb/software-factory@([\w.\-]+)", (root / f).read_text())) for f in files}
+    assert all(refs.values()), refs
+    tags = set().union(*refs.values())
+    assert len(tags) == 1 and re.fullmatch(r"v\d+\.\d+\.\d+", next(iter(tags))), refs
