@@ -6,7 +6,7 @@ This page covers the ways to run the factory, how it connects to other tools, an
 
 ```bash
 npm install -g @anthropic-ai/claude-code
-pip install "claude-software-factory @ git+https://github.com/itguruhaseeb/software-factory"
+pip install "claude-software-factory @ git+https://github.com/itguruhaseeb/software-factory@v0.3.0"
 export ANTHROPIC_API_KEY=...
 
 cd path/to/your-repo
@@ -77,7 +77,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: itguruhaseeb/software-factory@main
+      - uses: itguruhaseeb/software-factory@v0.3.0
         with:
           request: ${{ inputs.request }}
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -114,7 +114,7 @@ The output `exit-code` is 0 when every built feature passed and 1 when one faile
 Any runner with Python 3.11+, git and Node.js works. The job is three commands:
 
 ```bash
-pip install "claude-software-factory @ git+https://github.com/itguruhaseeb/software-factory"
+pip install "claude-software-factory @ git+https://github.com/itguruhaseeb/software-factory@v0.3.0"
 npm install -g @anthropic-ai/claude-code
 factory run || [ $? -eq 1 ]      # 1 means a feature failed its checks, which is normal
 ```

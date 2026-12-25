@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: itguruhaseeb/software-factory@main
+      - uses: itguruhaseeb/software-factory@v0.3.0
         with:
           request: ${{ inputs.request }}
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}

@@ -10,7 +10,7 @@ This file is for any AI agent, and any person who drives one, that changes softw
 
 ```bash
 pip install -e ".[test]"
-python -m pytest -q          # 92 tests, about two minutes, no model needed
+python -m pytest -q          # 93 tests, about two minutes, no model needed
 python eval/run.py offline   # must end with: every result matches eval/expected_offline.json
 factory demo --clean         # must end with three features passing
 ```
@@ -20,7 +20,7 @@ factory demo --clean         # must end with three features passing
 - Work on a branch and open a pull request. Never push to `main`, and never replace single files on `main` through an API: CI runs on pull requests, and it is the only proof that the whole line still works.
 - Merge only when all six CI jobs are green: tests on three Python versions, package, action, docker.
 - One topic per pull request. Fill in the pull request template.
-- Add a line to `CHANGELOG.md` under `## [Unreleased]`. The version number and a new version heading change only in a release pull request that the maintainer asked for. Keep `README.md` and `docs/deploy.md` in step with any change to a command, a setting, a hook or a station.
+- Add a line to `CHANGELOG.md` under `## [Unreleased]`. The version number and a new version heading change only in a release pull request that the maintainer asked for. That pull request also moves the release tag in `README.md`, `docs/deploy.md` and `factory/templates/factory.yml`: a test keeps the three the same. Keep `README.md` and `docs/deploy.md` in step with any change to a command, a setting, a hook or a station.
 
 ## Rules of the code
 
