@@ -9,6 +9,7 @@ authors:
 version: 0.3.1
 date-released: 2026-12-25
 license: Apache-2.0
+doi: 10.5281/zenodo.25641571
 repository-code: "https://github.com/itguruhaseeb/software-factory"
 url: "https://haseebafsar.substack.com/p/build-a-software-factory-with-claude"
 keywords:

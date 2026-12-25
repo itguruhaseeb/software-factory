@@ -4,7 +4,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
-Nothing yet.
+- Every release is now archived on Zenodo with a DOI. The README badge and `CITATION.cff` carry the DOI that stands for all versions: `10.5281/zenodo.25641571`.
+- The README, the deploy guide and the workflow template point at the release tag `v0.3.1`.
 
 ## [0.3.1] - 2026-12-25
 
