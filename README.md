@@ -4,6 +4,7 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 [![Version 0.3.1](https://img.shields.io/badge/version-0.3.1-blue)](CHANGELOG.md)
 [![ci](https://github.com/itguruhaseeb/software-factory/actions/workflows/ci.yml/badge.svg)](https://github.com/itguruhaseeb/software-factory/actions/workflows/ci.yml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25641571.svg)](https://doi.org/10.5281/zenodo.25641571)
 [![GitHub stars](https://img.shields.io/github/stars/itguruhaseeb/software-factory?style=social)](https://github.com/itguruhaseeb/software-factory/stargazers)
 
 An autonomous software factory with Claude, with the controls that make it safe to leave running.
@@ -19,7 +20,7 @@ A backlog item goes in. Tested, inspected work comes out on a branch, ready for 
 No model, no API key, no cost. The demo runs the real factory on a sample project. Only the agents are scripted, and one of them misbehaves on purpose.
 
 ```bash
-pip install "claude-software-factory @ git+https://github.com/itguruhaseeb/software-factory@v0.3.0"
+pip install "claude-software-factory @ git+https://github.com/itguruhaseeb/software-factory@v0.3.1"
 factory demo
 ```
 
@@ -64,7 +65,7 @@ You need Python 3.11+, git, Node.js (for the Claude Code CLI that the Agent SDK 
 
 ```bash
 npm install -g @anthropic-ai/claude-code
-pip install "claude-software-factory @ git+https://github.com/itguruhaseeb/software-factory@v0.3.0"
+pip install "claude-software-factory @ git+https://github.com/itguruhaseeb/software-factory@v0.3.1"
 export ANTHROPIC_API_KEY=...
 
 cd path/to/your-repo
@@ -99,12 +100,12 @@ Start small. Point the factory at one narrow kind of work first, such as depende
 The GitHub Action is one step:
 
 ```yaml
-- uses: itguruhaseeb/software-factory@v0.3.0
+- uses: itguruhaseeb/software-factory@v0.3.1
   with:
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-`v0.3.0` is a release tag, so every run uses the same version of the factory. Use `@main` for the newest code.
+`v0.3.1` is a release tag, so every run uses the same version of the factory. Use `@main` for the newest code.
 
 [docs/deploy.md](docs/deploy.md) covers containers, protected branches, Bedrock and Vertex, and every setting in `factory.toml`.
 
@@ -220,7 +221,7 @@ Teams that run the factory or one of its parts are listed in [ADOPTERS.md](ADOPT
 
 Created by **Haseeb Afsar** for the [Blast Radius](https://haseebafsar.substack.com) newsletter.
 
-Licensed under the [Apache License 2.0](LICENSE): free to use, change and ship, including in commercial work. If you redistribute it or a derivative, keep the [NOTICE](NOTICE) file, which carries the credit. A link back to this repository is appreciated. To cite it in a paper or a talk, use the **Cite this repository** button on GitHub ([CITATION.cff](CITATION.cff)).
+Licensed under the [Apache License 2.0](LICENSE): free to use, change and ship, including in commercial work. If you redistribute it or a derivative, keep the [NOTICE](NOTICE) file, which carries the credit. A link back to this repository is appreciated. To cite it in a paper or a talk, use the **Cite this repository** button on GitHub ([CITATION.cff](CITATION.cff)), or the DOI [10.5281/zenodo.25641571](https://doi.org/10.5281/zenodo.25641571). That DOI stands for all versions. Each release is archived on Zenodo and gets a DOI of its own.
 
 ## Get the next issue
 
