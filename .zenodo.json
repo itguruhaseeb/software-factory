@@ -1,11 +1,28 @@
 {
-  "title": "software-factory: a starter kit for an autonomous software factory with Claude",
-  "description": "A planner, parallel builder agents in isolated git worktrees, a code gate that runs the tests several times, and a read-only inspector agent, with guard hooks that block unsafe tool calls and an offline evaluation kit.",
+  "title": "software-factory: an autonomous software factory with Claude, with the controls that make it safe to leave running",
+  "description": "A planner, parallel builder agents in isolated git worktrees, a read-only inspector agent and a gate that is plain code. A guard reads every shell command before it runs. The gate reads the diff as well as the test result. Every tool call lands in an audit log that no agent can write. Includes a command line tool, a GitHub Action, a demo that runs with no model, and an offline evaluation kit.",
   "upload_type": "software",
   "license": "Apache-2.0",
-  "creators": [{ "name": "Afsar, Haseeb" }],
-  "keywords": ["claude", "ai agents", "autonomous software engineering", "agent guardrails", "software factory"],
+  "access_right": "open",
+  "creators": [
+    {
+      "name": "Mohammed Afsar, Haseeb",
+      "orcid": "0009-0000-4038-1272"
+    }
+  ],
+  "keywords": [
+    "claude",
+    "ai agents",
+    "autonomous software engineering",
+    "agent guardrails",
+    "software factory",
+    "evaluation"
+  ],
   "related_identifiers": [
-    { "identifier": "https://haseebafsar.substack.com/p/build-a-software-factory-with-claude", "relation": "isDocumentedBy", "resource_type": "publication" }
+    {
+      "identifier": "https://haseebafsar.substack.com/p/build-a-software-factory-with-claude",
+      "relation": "isDocumentedBy",
+      "scheme": "url"
+    }
   ]
 }

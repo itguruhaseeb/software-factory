@@ -4,7 +4,12 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
-- The README, the deploy guide and the workflow that `factory init --ci github` writes now point at the release tag `v0.3.0`. Before, they pointed at `main`, because no tag existed.
+Nothing yet.
+
+## [0.3.1] - 2026-12-25
+
+- The README, the deploy guide and the workflow that `factory init --ci github` writes now point at a release tag. Before, they pointed at `main`, because no tag existed. A test keeps the three files on one tag.
+- `CITATION.cff` and `.zenodo.json` carry the author's ORCID and the current description, so that each release can be archived with a DOI.
 
 ## [0.3.0] - 2026-12-25
 
@@ -64,4 +69,5 @@ The first release that was tested end to end as a whole line, with scripted agen
 - First release with the Blast Radius essay: planner, parallel builders in git worktrees, the gate, the read-only inspector, guard hooks for the Agent SDK and for Claude Code.
 
 [Unreleased]: https://github.com/itguruhaseeb/software-factory/commits/main
-[0.3.0]: https://github.com/itguruhaseeb/software-factory/pull/28
+[0.3.1]: https://github.com/itguruhaseeb/software-factory/releases/tag/v0.3.1
+[0.3.0]: https://github.com/itguruhaseeb/software-factory/releases/tag/v0.3.0
