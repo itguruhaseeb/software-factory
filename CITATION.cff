@@ -1,11 +1,12 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 type: software
-title: "software-factory: a starter kit for an autonomous software factory with Claude"
+title: "software-factory: an autonomous software factory with Claude, with the controls that make it safe to leave running"
 authors:
-  - family-names: Afsar
+  - family-names: Mohammed Afsar
     given-names: Haseeb
-version: 0.3.0
+    orcid: "https://orcid.org/0009-0000-4038-1272"
+version: 0.3.1
 date-released: 2026-12-25
 license: Apache-2.0
 repository-code: "https://github.com/itguruhaseeb/software-factory"
