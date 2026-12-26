@@ -2,7 +2,7 @@
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
-[![Version 0.3.1](https://img.shields.io/badge/version-0.3.1-blue)](CHANGELOG.md)
+[![Version 0.3.2](https://img.shields.io/badge/version-0.3.2-blue)](CHANGELOG.md)
 [![ci](https://github.com/itguruhaseeb/software-factory/actions/workflows/ci.yml/badge.svg)](https://github.com/itguruhaseeb/software-factory/actions/workflows/ci.yml)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25641571.svg)](https://doi.org/10.5281/zenodo.25641571)
 [![GitHub stars](https://img.shields.io/github/stars/itguruhaseeb/software-factory?style=social)](https://github.com/itguruhaseeb/software-factory/stargazers)
