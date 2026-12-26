@@ -22,7 +22,7 @@ The project's own CI has no model key. Everything above is built and tested with
 
 - **Run-scoped state** (#16): a database copy per run, swept at the start of the next run.
 - **Flaky test tracking** (#26): counts per test name, one issue for the owner.
-- **Spend limits for a whole run and a whole day**, and cost by outcome (#21).
+- **A spend limit for a whole day**, across runs, and cost by outcome. The limit for one run is in place (`run_budget_usd`).
 - **A browser-based inspector** for web apps.
 - **An example project** with its feature list, progress file and audit log from a real run (#2).
 - **Status file** generated from the feature list for dashboards (#6).

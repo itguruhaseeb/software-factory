@@ -90,7 +90,7 @@ Then:
 3. Protect your base branch with required checks, so a person or CI merges each pull request.
 4. Start the first run by hand from the Actions tab, with your request.
 
-Each run opens one pull request per passing feature. The description lists the done rules and what checked them. A feature with an open pull request is not built again. To send a feature back to the factory, close its pull request and delete the `factory/<id>` branch.
+Each run opens one pull request per passing feature. The description lists the done rules and what checked them. One run spends at most `run_budget_usd` (default 30 USD), so the schedule and that one number give you the most a day can cost. A feature with an open pull request is not built again. To send a feature back to the factory, close its pull request and delete the `factory/<id>` branch.
 
 **Protected base branch.** The factory pushes its run log (`progress.md` and `factory_state.json`) to the base branch after each run. If branch protection refuses that push, the workflow prints a warning, the features still get their pull requests, but tries are not counted between runs. Until the state branch on the roadmap is built, allow the workflow's token to push to the base branch, or run the factory on a branch of its own and set `base_branch` to it.
 
@@ -148,16 +148,16 @@ That writes `.claude/settings.json` and two hooks. The guard hook reads the allo
 | Need | Use |
 | --- | --- |
 | State for a dashboard | `factory status --json`: every feature with its state (`passing`, `in review`, `queued`, `blocked`), tries, last failure, and the last run |
-| The last run | `.factory/last_run.json`: start time, seconds, cost, and each feature's result |
+| The last run | `.factory/last_run.json`: start time, seconds, cost, the run budget, and each feature's result (`pass`, `fail` or `not started`) |
 | A report for people | `factory report` writes `.factory/report.html`, one file with no outside assets |
 | Chat | `FACTORY_WEBHOOK_URL`: the run summary is posted as JSON with a `text` field. Slack and Teams incoming webhooks accept it |
 | Audit | `.factory/audit.jsonl`: one line per tool call with `t`, `role`, `feature`, `tool`, `file`, `command`, `id`, `session`, `blocked`, and `reason` for blocked calls |
 | Gate history | `.factory/gate.jsonl`: every test run and every diff check |
 | Add work | `factory add "what a user can do" --step "a done rule"`, or edit `feature_list.json` by hand |
 | A request from a document | `factory run --request-file PRD.md` |
-| Your own agent runner | `agent = "package.module:function"`: an async function that takes a `factory.agents.AgentJob` and returns a `RunResult` |
+| Your own agent runner | `agent = "package.module:function"`: an async function that takes a `factory.agents.AgentJob` and returns a `RunResult`. Keep to `job.budget`. Call `job.watch.see(tool, tool_input)` before each tool call: when it returns a reason, do not run the call, and when `job.watch.stopped` is set, end the run with `stop="loop"` |
 
-Exit codes of `factory run`: 0 every built feature passed (or there was nothing to build), 1 at least one feature failed, 2 the repository or the settings are not ready, 3 the agent backend could not run (not installed, not signed in, no credit left, or the model API cannot be reached or is overloaded). On 2 and 3 no feature is charged a try, so a CI job can run again later and lose nothing. A request that the API rejects for its content, such as a prompt that is too long, is a failed try like any other.
+Exit codes of `factory run`: 0 every built feature passed (or there was nothing to build), 1 at least one feature failed, 2 the repository or the settings are not ready, 3 the agent backend could not run (not installed, not signed in, no credit left, or the model API cannot be reached or is overloaded). On 2 and 3 no feature is charged a try, so a CI job can run again later and lose nothing. A request that the API rejects for its content, such as a prompt that is too long, is a failed try like any other. A feature that the run budget left out is not a failure: it is listed as `not started`, uses no try, and the next run picks it up.
 
 ## Settings (`factory.toml`)
 
@@ -174,7 +174,9 @@ All keys go under `[factory]`. A wrong type or value stops the run with a clear 
 | `max_tries` | 3 | Failed tries before a feature waits for a person |
 | `builder_max_turns` / `inspector_max_turns` | 60 / 30 | Turn limits |
 | `builder_budget_usd` / `inspector_budget_usd` | 5.0 / 2.0 | Spend limit for one agent run |
+| `run_budget_usd` | 30.0 | Spend limit for one `factory run`, all agents together. A feature starts only when the limits of its builder and its inspector both fit in what is left. It must be at least the two agent limits added up |
 | `run_timeout_s` | 3600 | Time limit for one agent run |
+| `loop_limit` | 3 | The same tool call, or the same cycle of up to four calls, this many times in a row is a loop. The first loop is refused and the agent is told why. The second loop stops the agent. 0 turns the check off |
 | `model` | unset | Model id. Unset uses the SDK default |
 | `merge` | `branch` | `branch` leaves `factory/<id>` for a pull request. `local` merges into `base_branch` and tests the merged result |
 | `base_branch` | `main` | The branch work starts from |
@@ -188,6 +190,8 @@ All keys go under `[factory]`. A wrong type or value stops the run with a clear 
 
 The environment variables `FACTORY_AGENT` and `FACTORY_AGENT_SCRIPT` override `agent` and `agent_script`.
 
+How the spend limits fit together: the Agent SDK holds each agent to its own limit, and an agent can end up to one model call over it. The factory holds the run to `run_budget_usd`: before a feature starts, it sets the two agent limits aside, and it books the real cost when the feature ends. A run that gives no cost figure, such as one that hit the time limit, is booked at its whole limit. `factory doctor` prints these numbers before anything is spent.
+
 ## Troubleshooting
 
 | What you see | What to do |
@@ -196,6 +200,9 @@ The environment variables `FACTORY_AGENT` and `FACTORY_AGENT_SCRIPT` override `a
 | `merge = "local" needs a clean working tree` | Commit or stash your changes |
 | `The Claude Code CLI was not found` | `npm install -g @anthropic-ai/claude-code` |
 | `The model API refused the credentials` | Check the key or the provider variables. No try was used up |
+| `Builder stopped early (loop)` | The builder repeated one call and was stopped. The audit log shows the call. The next try is told why this one stopped. If it happens again, fix the done rules or the test setup |
+| `Builder stopped early (turn limit)` or `(budget)` or `(time limit)` | The feature is too large for one run, or the builder is stuck. Split the feature, or raise the limit |
+| `WAIT F00X: not started` | The run budget had no room for this feature. The next run picks it up. Raise `run_budget_usd` to build more in one run |
 | Every feature fails at the gate | Run `./init.sh test` on the base branch yourself. `factory doctor --run-tests` does the same |
 | A feature says `waits for a person` | It is out of tries. Read its last failure in `factory status`, fix the done rules or the code, then lower its `tries` in `factory_state.json` |
 | A stopped run left worktrees behind | `git worktree prune`, then delete `.factory/worktrees` |

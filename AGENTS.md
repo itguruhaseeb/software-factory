@@ -10,7 +10,7 @@ This file is for any AI agent, and any person who drives one, that changes softw
 
 ```bash
 pip install -e ".[test]"
-python -m pytest -q          # 93 tests, about two minutes, no model needed
+python -m pytest -q          # 142 tests, about two minutes, no model needed
 python eval/run.py offline   # must end with: every result matches eval/expected_offline.json
 factory demo --clean         # must end with three features passing
 ```
@@ -24,8 +24,8 @@ factory demo --clean         # must end with three features passing
 
 ## Rules of the code
 
-- Hard rules live in code (`factory/guard.py`, `factory/diffcheck.py`, `factory/orchestrator.py`), never in prompts.
-- There is no model key in CI and none is needed. Test the Claude path with the fake process in `tests/fake_claude.py` (see `tests/test_claude_backend.py`): the real SDK runs, only the far end of its pipe is replaced.
+- Hard rules live in code (`factory/guard.py`, `factory/diffcheck.py`, `factory/limits.py`, `factory/orchestrator.py`), never in prompts.
+- There is no model key in CI and none is needed. Test the Claude path with the fake process in `tests/fake_claude.py` (see `tests/test_claude_backend.py`): the real SDK runs, only the far end of its pipe is replaced. When a test must prove that a process is really ended, use `tests/fake_cli.py`: the SDK starts it as a real child process.
 - A change to the line needs an end-to-end case in `tests/test_e2e.py`. The scripted agent backend (`agent = "scripted"`) makes that a few lines: see the helpers at the top of that file.
 - A change to the guard needs both sides: a call that is now blocked and a call that must still be allowed, in `tests/test_guard.py`. Add the case to `eval/guard_replay.jsonl` when it shows a new kind of call.
 - If a number in the offline eval moves, run `python eval/run.py offline --update`, and update the numbers in `README.md`, `eval/README.md` and `eval/RESULTS.md`. Say why in the pull request.

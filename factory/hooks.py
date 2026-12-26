@@ -1,7 +1,8 @@
 """Agent SDK hook callbacks: the control plane around each agent.
 
-PreToolUse  -> factory.guard decides. A deny is final; the prompt cannot undo it.
-               Every deny is written to the audit log with blocked: true.
+PreToolUse  -> the loop check and factory.guard decide. A deny is final; the prompt
+               cannot undo it. Every deny is written to the audit log with blocked: true.
+               A second loop in one run also tells the process to stop.
 PostToolUse -> every tool call that ran is written to the audit log.
 
 The audit log lives in the main repository (.factory/audit.jsonl), not in the
@@ -14,6 +15,7 @@ import time
 from pathlib import Path
 
 from .guard import Policy, check_tool
+from .limits import LoopWatch
 
 
 def audit_record(role: str, feature_id: str, tool_name, tool_input: dict, tool_use_id=None,
@@ -43,21 +45,34 @@ def write_audit(audit_file: Path | None, record: dict) -> None:
 
 
 def make_pre_tool_use(read_only: bool, allowed_registries: list[str] | None = None, policy: Policy | None = None,
-                      audit_file: Path | None = None, role: str = "", feature_id: str = ""):
+                      audit_file: Path | None = None, role: str = "", feature_id: str = "",
+                      watch: LoopWatch | None = None):
     async def pre_tool_use(input_data, tool_use_id, context):
+        tool_name = input_data.get("tool_name", "")
         tool_input = input_data.get("tool_input", {}) or {}
-        verdict = check_tool(input_data.get("tool_name", ""), tool_input, read_only, allowed_registries, policy)
+
+        def deny(reason: str, stop: bool = False) -> dict:
+            write_audit(audit_file, audit_record(role, feature_id, tool_name, tool_input, tool_use_id,
+                                                 input_data.get("session_id"), blocked=True, reason=reason))
+            out = {
+                "hookSpecificOutput": {
+                    "hookEventName": input_data.get("hook_event_name", "PreToolUse"),
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }
+            }
+            if stop:  # the SDK sends continue_ as "continue": the process ends the session
+                out["continue_"] = False
+                out["stopReason"] = reason
+            return out
+
+        loop = watch.see(tool_name, tool_input) if watch is not None else ""
+        if loop:
+            return deny(loop, stop=bool(watch.stopped))
+        verdict = check_tool(tool_name, tool_input, read_only, allowed_registries, policy)
         if verdict.allowed:
             return {}
-        write_audit(audit_file, audit_record(role, feature_id, input_data.get("tool_name"), tool_input, tool_use_id,
-                                             input_data.get("session_id"), blocked=True, reason=verdict.reason))
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": input_data.get("hook_event_name", "PreToolUse"),
-                "permissionDecision": "deny",
-                "permissionDecisionReason": verdict.reason,
-            }
-        }
+        return deny(verdict.reason)
 
     return pre_tool_use
 
@@ -75,10 +90,11 @@ def make_post_tool_use(audit_file: Path, role: str, feature_id: str):
 
 
 def build_hooks(audit_file: Path, role: str, feature_id: str, read_only: bool,
-                allowed_registries: list[str] | None = None, policy: Policy | None = None):
+                allowed_registries: list[str] | None = None, policy: Policy | None = None,
+                watch: LoopWatch | None = None):
     from claude_agent_sdk import HookMatcher  # imported late so tests run without the SDK
 
-    pre = make_pre_tool_use(read_only, allowed_registries, policy, audit_file, role, feature_id)
+    pre = make_pre_tool_use(read_only, allowed_registries, policy, audit_file, role, feature_id, watch)
     return {
         "PreToolUse": [HookMatcher(matcher=None, hooks=[pre])],
         "PostToolUse": [HookMatcher(matcher=None, hooks=[make_post_tool_use(audit_file, role, feature_id)])],

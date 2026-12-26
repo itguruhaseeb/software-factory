@@ -258,3 +258,133 @@ def test_a_builder_that_makes_its_own_branch_still_delivers_on_the_task_branch(l
     assert git(ln.repo, "show", "factory/F001:tally/categories.py").startswith('"""Totals')
     flipped = json.loads(git(ln.repo, "show", "factory/F001:feature_list.json"))["features"][0]
     assert flipped["id"] == "F001" and flipped["passes"] is True
+
+
+# ---------------------------------------------------------------- runaway spend
+
+LOOP_CALLS = 40
+LOOPING = {"actions": [{"tool": "Bash", "command": "./init.sh test"}] * LOOP_CALLS, "cost": 5.0}
+
+
+def _gate_features(ln) -> set[str]:
+    path = ln.repo / ".factory" / "gate.jsonl"
+    return {json.loads(x)["feature"] for x in path.read_text().splitlines()} if path.exists() else set()
+
+
+def _calls(ln, role, fid):
+    return [r for r in ln.audit() if r["role"] == role and r["feature"] == fid]
+
+
+def test_a_looping_builder_is_stopped_early_and_the_other_builders_carry_on(line, capsys):
+    """One of three parallel builders repeats one call. It is stopped after four asks, not after forty."""
+    ln = line(script({"F001": [LOOPING]}), merge="branch")
+    assert ln.run(REQUEST) == EXIT_FEATURE_FAILED
+    feats = {f.id: f for f in F.load(ln.repo)}
+    assert feats["F001"].tries == 1 and not feats["F001"].passes
+    assert feats["F001"].last_reason == ("Builder stopped early (loop): the same call again and again, "
+                                         "after one warning (Bash: ./init.sh test)")
+    calls = _calls(ln, "builder", "F001")
+    assert [r["blocked"] for r in calls] == [False, False, True, True]      # two ran, the third and fourth were refused
+    assert calls[2]["reason"].startswith("Loop: the same call 3 times in a row")
+    assert "This run is stopped" in calls[3]["reason"]
+    assert "F001" not in _gate_features(ln) and not _calls(ln, "inspector", "F001")   # a stopped builder is not judged
+    assert git(ln.repo, "branch", "--list", "factory/*", "--format=%(refname:short)").split() == ["factory/F002", "factory/F003"]
+    summary = json.loads((ln.repo / ".factory" / "last_run.json").read_text())
+    assert summary["features"][0]["cost_usd"] == 0.5                         # 4 of 40 calls, not the whole 5.00
+    assert "| F001 | builder | 0.50 | 4 | loop | FAIL |" in ln.progress()
+    assert "FAIL F001: Builder stopped early (loop)" in capsys.readouterr().out
+
+
+def test_three_looping_builders_at_once_cannot_multiply_the_spend(line, capsys):
+    """The case from the field: every parallel builder loops. Before the loop check this cost 15.00 and 120 calls."""
+    ln = line(script({fid: [LOOPING] for fid in ("F001", "F002", "F003")}), merge="branch")
+    assert ln.run(REQUEST) == EXIT_FEATURE_FAILED
+    asked = [r for r in ln.audit() if r["role"] == "builder"]
+    assert len(asked) == 12 and sum(not r["blocked"] for r in asked) == 6    # 12 asked, 6 ran: not 120
+    summary = json.loads((ln.repo / ".factory" / "last_run.json").read_text())
+    assert summary["cost_usd"] == 1.5 and summary["failed"] == 3
+    assert not _gate_features(ln) and not [r for r in ln.audit() if r["role"] == "inspector"]
+    assert "Spent about 1.50 USD on 3 features. Run budget: 30.00 USD." in capsys.readouterr().out
+
+
+def test_a_builder_that_heeds_the_warning_goes_on_and_passes(line):
+    """The first loop is a warning, not a stop. A builder that then does the work is judged like any other."""
+    twice_then_work = {"actions": [{"tool": "Bash", "command": "./init.sh test"}] * 3 + GOOD["F001"]}
+    ln = line(script({"F001": [twice_then_work]}), merge="branch", max_features_per_run=1)
+    assert ln.run(REQUEST) == EXIT_OK
+    calls = _calls(ln, "builder", "F001")
+    assert [r["blocked"] for r in calls] == [False, False, True, False, False]
+    assert git(ln.repo, "branch", "--list", "factory/*", "--format=%(refname:short)") == "factory/F001"
+
+
+def test_the_loop_check_can_be_turned_off(line):
+    ln = line(script({"F001": [LOOPING]}), merge="branch", max_features_per_run=1, loop_limit=0)
+    assert ln.run(REQUEST) == EXIT_FEATURE_FAILED
+    calls = _calls(ln, "builder", "F001")
+    assert len(calls) == LOOP_CALLS and not any(r["blocked"] for r in calls)
+    assert {f.id: f for f in F.load(ln.repo)}["F001"].last_reason == "Builder made no change."
+
+
+def test_a_looping_inspector_is_stopped_and_the_feature_fails(line):
+    looping_inspector = {"checks": [{"name": "tests", "command": "./init.sh test"}] * LOOP_CALLS, "cost": 2.0}
+    ln = line(script({}, {"F001": [looping_inspector]}), merge="branch", max_features_per_run=1)
+    assert ln.run(REQUEST) == EXIT_FEATURE_FAILED
+    f1 = {f.id: f for f in F.load(ln.repo)}["F001"]
+    assert f1.last_reason.startswith("Inspector stopped early (loop): the same call again and again")
+    assert len(_calls(ln, "inspector", "F001")) == 4
+    assert git(ln.repo, "branch", "--list", "factory/*") == ""               # no branch waits for review
+
+
+def test_a_builder_that_hit_a_limit_is_not_judged_even_when_it_left_changes(line):
+    """Issue 21: partial work must not reach the gate. No gate run and no inspector run, so no more spend."""
+    half_done = {"actions": GOOD["F001"], "stop": "turn limit", "cost": 5.0}
+    ln = line(script({"F001": [half_done]}), merge="branch", max_features_per_run=1)
+    assert ln.run(REQUEST) == EXIT_FEATURE_FAILED
+    f1 = {f.id: f for f in F.load(ln.repo)}["F001"]
+    assert f1.tries == 1 and f1.last_reason.startswith("Builder stopped early (turn limit)")
+    assert "F001" not in _gate_features(ln) and not _calls(ln, "inspector", "F001")
+    assert git(ln.repo, "branch", "--list", "factory/*") == ""
+
+
+SPENDER = {fid: [{"actions": GOOD[fid], "cost": 5.0}] for fid in ("F001", "F002", "F003")}
+PAID_PASS = {fid: [{**PASS, "cost": 2.0}] for fid in ("F001", "F002", "F003")}
+
+
+def test_the_run_budget_holds_when_every_agent_spends_its_whole_limit(line, capsys):
+    """Three features at 7.00 each need 21.00. With a run budget of 15.00 the third one does not start."""
+    ln = line(script(SPENDER, PAID_PASS), merge="branch", run_budget_usd=15.0)
+    assert ln.run(REQUEST) == EXIT_OK                                        # every feature that ran passed
+    out = capsys.readouterr().out
+    assert "WAIT F003: not started. The run budget of 15.00 USD (run_budget_usd) has 1.00 left" in out
+    assert "Spent about 14.00 USD on 2 features. Run budget: 15.00 USD." in out
+    summary = json.loads((ln.repo / ".factory" / "last_run.json").read_text())
+    assert (summary["cost_usd"], summary["passed"], summary["failed"], summary["not_started"]) == (14.0, 2, 0, 1)
+    assert summary["features"][2] == {"id": "F003", "result": "not started", "cost_usd": 0.0, "branch": "",
+                                      "note": summary["features"][2]["note"]}
+    f3 = {f.id: f for f in F.load(ln.repo)}["F003"]
+    assert f3.tries == 0 and not f3.last_reason                              # nothing ran, so no try is used
+    assert not _calls(ln, "builder", "F003") and "F003" not in _gate_features(ln)
+    assert git(ln.repo, "branch", "--list", "factory/*", "--format=%(refname:short)").split() == ["factory/F001", "factory/F002"]
+    assert not list((ln.repo / ".factory" / "worktrees").iterdir())
+
+    assert ln.run() == EXIT_OK                                               # the next run has its own budget
+    assert _calls(ln, "builder", "F003")
+    assert "factory/F003" in git(ln.repo, "branch", "--list", "factory/*", "--format=%(refname:short)").split()
+
+
+def test_the_plan_counts_against_the_run_budget(line, capsys):
+    plan = {**PLAN, "cost": 3.0}
+    s = script(SPENDER, PAID_PASS)
+    s["planner"] = plan
+    ln = line(s, merge="branch", run_budget_usd=17.0)
+    assert ln.run(REQUEST) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "WAIT F003" in out and "Spent about 17.00 USD on 2 features." in out      # 3 + 7 + 7: no room for a third 7
+    assert "| plan | planner | 3.00 |" in ln.progress()
+
+
+def test_settings_built_in_code_are_checked_before_a_run(line, capsys):
+    ln = line(script({}), merge="branch", run_budget_usd=3.0)
+    assert ln.run(REQUEST) == EXIT_NOT_READY
+    assert "one feature can need 7.00" in capsys.readouterr().err
+    assert not (ln.repo / "feature_list.json").exists()                      # nothing ran, nothing was spent

@@ -16,7 +16,7 @@ factory demo                 # the whole line on a sample project
 ## Rules of the project
 
 1. Open an issue first for anything larger than a bug fix, so we agree on the shape.
-2. Hard rules live in code (`factory/guard.py`, `factory/diffcheck.py`, the orchestrator), not in prompts.
+2. Hard rules live in code (`factory/guard.py`, `factory/diffcheck.py`, `factory/limits.py`, the orchestrator), not in prompts.
 3. Add or update a test in `tests/` for every change. A change to the line needs an end-to-end case in `tests/test_e2e.py`: the scripted agent backend makes that a few lines. A change to how the factory talks to the Claude Agent SDK needs a case in `tests/test_claude_backend.py`, which runs the real SDK against a fake process and needs no key.
 4. A change to the guard needs both sides: a call that is now blocked and a call that must still be allowed. Add them to `tests/test_guard.py`, and to `eval/guard_replay.jsonl` when they show a new kind of call.
 5. If a number in the offline eval moves, run `python eval/run.py offline --update` and say why in the pull request.
