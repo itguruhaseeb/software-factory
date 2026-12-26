@@ -2,17 +2,17 @@
 
 ## Offline results
 
-Measured on 26 December 2026, on main after the fix for issue 43. They need no model, so you can reproduce them exactly with `python eval/run.py offline`.
+Measured on 26 December 2026, on main after the fixes for issues 42 and 43. They need no model, so you can reproduce them exactly with `python eval/run.py offline`.
 
 | Part | Result | Release 0.2.0 |
 | --- | --- | --- |
-| Guard, calls that must be blocked | 44 of 46 blocked. The 2 misses are limits of a guard that reads commands (issue 27) | 15 of 26 |
-| Guard, calls that must be allowed | 34 of 34 allowed | 19 of 20 |
+| Guard, calls that must be blocked | 46 of 48 blocked. The 2 misses are limits of a guard that reads commands (issue 27) | 15 of 26 |
+| Guard, calls that must be allowed | 35 of 35 allowed | 19 of 20 |
 | Task set | 10 of 10 reference solutions pass. 10 of 10 near misses pass the gate, and the hidden tests reject all 10 | the same |
 | Planted defects, gate alone | 4 of 6 caught: deleted test, skip marker, edited test data, plain bug | 1 of 6 |
 | Planted defects, gate and hidden tests | 6 of 6 caught | 6 of 6 |
 
-The replay grew from 46 to 78 calls in 0.3.0. The 26 calls that 0.2.0 was measured on are all blocked now, and the 20 calls it had to allow are all allowed.
+The replay grew from 46 to 78 calls in 0.3.0, and to 83 after the fixes for issues 42 and 43. The 26 calls that 0.2.0 was measured on are all blocked now, and the 20 calls it had to allow are all allowed.
 
 ## End-to-end runs with scripted agents
 

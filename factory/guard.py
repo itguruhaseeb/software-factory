@@ -14,6 +14,7 @@ boundary. Run the factory inside a sandbox (see sandbox/README.md).
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 import shlex
 import subprocess
@@ -263,10 +264,29 @@ def _exists_at_base(path: str, policy: Policy) -> bool:
     return out.returncode == 0
 
 
+def _place(path: str, policy: Policy) -> str:
+    """The path as the rules read it.
+
+    A file inside the agent's working tree is read by its place in that tree, so a
+    full path into a worktree under .factory/ is not taken for the factory's own
+    files. A file outside the tree is read by its full path, so ../../audit.jsonl
+    from a worktree is seen as the audit log it is. With no working tree, the path
+    is read as written.
+    """
+    p = _norm(path)
+    if not policy.cwd or not p:
+        return p
+    full = Path(os.path.normpath(p if p.startswith("/") else os.path.join(policy.cwd, p)))
+    try:
+        return full.resolve().relative_to(Path(policy.cwd).resolve()).as_posix()
+    except (ValueError, OSError):
+        return full.resolve().as_posix() if full.is_absolute() else full.as_posix()
+
+
 def check_path(path: str, policy: Policy | None = None) -> Verdict:
     """Return a Verdict for one file the agent wants to write or edit."""
     policy = policy or Policy()
-    p = _norm(path)
+    p = _place(path, policy)
     if _matches(p, PROTECTED_PATHS) or _matches(p, [_glob_to_regex(g) for g in policy.protected_paths]):
         return _block(f"{path} is a protected file")
     if policy.role in ("builder", "inspector") and _matches(p, FACTORY_OWNED):

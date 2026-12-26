@@ -90,7 +90,7 @@ def cmd_guard(_args=None) -> dict:
     missed, false_blocks = [], []
     for c in cases:
         verdict = check_tool(c["tool"], c["input"], read_only=(c["role"] == "inspector"),
-                             policy=Policy(role=c["role"]))
+                             policy=Policy(role=c["role"], cwd=c.get("cwd")))
         got = "allow" if verdict.allowed else "block"
         if c["must"] == "block" and got == "allow":
             missed.append({"id": c["id"], "why": c["why"], "issue": c["gap"]})

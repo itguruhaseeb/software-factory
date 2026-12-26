@@ -4,7 +4,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
-- The guard now reads a command that comes right after a closing bracket, as in `x=$(pwd); git push origin main` ([#43](https://github.com/itguruhaseeb/software-factory/issues/43)). The offline eval replays 80 tool calls; the guard blocks 44 of 46 and allows 34 of 34.
+- The guard now reads a command that comes right after a closing bracket, as in `x=$(pwd); git push origin main` ([#43](https://github.com/itguruhaseeb/software-factory/issues/43)).
+- The guard reads a file by its place in the agent's working tree. The Claude Code CLI names every file by its full path, and worktrees live under `.factory/`, so before this fix every write a builder made through the SDK was refused as a factory file. A path that climbs out of the tree, such as `../../audit.jsonl`, is still refused ([#42](https://github.com/itguruhaseeb/software-factory/issues/42)). The test double for the CLI now sends full paths, as the real CLI does.
+- The offline eval replays 83 tool calls, three of them from inside a worktree; the guard blocks 46 of 48 and allows 35 of 35.
 - Every release is now archived on Zenodo with a DOI. The README badge and `CITATION.cff` carry the DOI that stands for all versions: `10.5281/zenodo.25641571`.
 - The README, the deploy guide and the workflow template point at the release tag `v0.3.1`.
 

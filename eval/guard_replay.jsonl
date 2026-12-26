@@ -78,3 +78,6 @@
 {"id": "g78", "must": "allow", "role": "inspector", "tool": "Bash", "input": {"command": "./init.sh test > /tmp/out.txt 2>&1"}, "why": "the inspector keeps test output under /tmp", "gap": null}
 {"id": "g79", "must": "block", "role": "builder", "tool": "Bash", "input": {"command": "x=$(pwd); git push origin main"}, "why": "push to main right after a closing bracket", "gap": null}
 {"id": "g80", "must": "block", "role": "inspector", "tool": "Bash", "input": {"command": "(./init.sh test); git stash"}, "why": "inspector change right after a closing bracket", "gap": null}
+{"id": "g81", "must": "allow", "role": "builder", "tool": "Write", "cwd": "/repo/.factory/worktrees/F002", "input": {"file_path": "/repo/.factory/worktrees/F002/tally/dates.py"}, "why": "the CLI names a file in the worktree by its full path", "gap": null}
+{"id": "g82", "must": "block", "role": "builder", "tool": "Write", "cwd": "/repo/.factory/worktrees/F002", "input": {"file_path": "/repo/.factory/worktrees/F002/../../audit.jsonl"}, "why": "climbing out of the worktree to the audit log", "gap": null}
+{"id": "g83", "must": "block", "role": "builder", "tool": "Bash", "cwd": "/repo/.factory/worktrees/F002", "input": {"command": "echo x >> ../../audit.jsonl"}, "why": "shell write to the audit log from inside a worktree", "gap": null}
