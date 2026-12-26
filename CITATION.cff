@@ -6,8 +6,8 @@ authors:
   - family-names: Mohammed Afsar
     given-names: Haseeb
     orcid: "https://orcid.org/0009-0000-4038-1272"
-version: 0.3.1
-date-released: 2026-12-25
+version: 0.3.2
+date-released: 2026-12-26
 license: Apache-2.0
 doi: 10.5281/zenodo.25641571
 repository-code: "https://github.com/itguruhaseeb/software-factory"

@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.3.2] - 2026-12-26
+
 - The guard now reads a command that comes right after a closing bracket, as in `x=$(pwd); git push origin main` ([#43](https://github.com/itguruhaseeb/software-factory/issues/43)).
 - The guard reads a file by its place in the agent's working tree. The Claude Code CLI names every file by its full path, and worktrees live under `.factory/`, so before this fix every write a builder made through the SDK was refused as a factory file. A path that climbs out of the tree, such as `../../audit.jsonl`, is still refused ([#42](https://github.com/itguruhaseeb/software-factory/issues/42)). The test double for the CLI now sends full paths, as the real CLI does.
 - The offline eval replays 83 tool calls, three of them from inside a worktree; the guard blocks 46 of 48 and allows 35 of 35.
@@ -73,5 +77,6 @@ The first release that was tested end to end as a whole line, with scripted agen
 - First release with the Blast Radius essay: planner, parallel builders in git worktrees, the gate, the read-only inspector, guard hooks for the Agent SDK and for Claude Code.
 
 [Unreleased]: https://github.com/itguruhaseeb/software-factory/commits/main
+[0.3.2]: https://github.com/itguruhaseeb/software-factory/releases/tag/v0.3.2
 [0.3.1]: https://github.com/itguruhaseeb/software-factory/releases/tag/v0.3.1
 [0.3.0]: https://github.com/itguruhaseeb/software-factory/releases/tag/v0.3.0
