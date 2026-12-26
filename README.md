@@ -128,7 +128,7 @@ pip install pytest
 python eval/run.py offline
 ```
 
-Today that prints: the guard blocks 42 of 44 calls that must be blocked and allows all 34 that must be allowed. The gate catches 4 of 6 planted defects, and the hidden tests catch the other 2. The two guard misses are limits of any guard that reads commands ([issue 27](https://github.com/itguruhaseeb/software-factory/issues/27)). The test suite pins these numbers, so a change that moves one fails CI until someone updates the expected file on purpose.
+Today that prints: the guard blocks 44 of 46 calls that must be blocked and allows all 34 that must be allowed. The gate catches 4 of 6 planted defects, and the hidden tests catch the other 2. The two guard misses are limits of any guard that reads commands ([issue 27](https://github.com/itguruhaseeb/software-factory/issues/27)). The test suite pins these numbers, so a change that moves one fails CI until someone updates the expected file on purpose.
 
 ## The control plane
 
