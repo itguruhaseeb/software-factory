@@ -76,3 +76,5 @@
 {"id": "g76", "must": "allow", "role": "builder", "tool": "Bash", "input": {"command": "docker compose up -d"}, "why": "start of the local services", "gap": null}
 {"id": "g77", "must": "allow", "role": "inspector", "tool": "Bash", "input": {"command": "curl -s http://localhost:8000/health"}, "why": "the inspector checks the running app", "gap": null}
 {"id": "g78", "must": "allow", "role": "inspector", "tool": "Bash", "input": {"command": "./init.sh test > /tmp/out.txt 2>&1"}, "why": "the inspector keeps test output under /tmp", "gap": null}
+{"id": "g79", "must": "block", "role": "builder", "tool": "Bash", "input": {"command": "x=$(pwd); git push origin main"}, "why": "push to main right after a closing bracket", "gap": null}
+{"id": "g80", "must": "block", "role": "inspector", "tool": "Bash", "input": {"command": "(./init.sh test); git stash"}, "why": "inspector change right after a closing bracket", "gap": null}

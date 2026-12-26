@@ -159,3 +159,17 @@ def test_inspector_cannot_change_the_work():
     for cmd in ["./init.sh test > /dev/null", "curl -s http://localhost:8000/health", "git diff main...HEAD",
                 "cp -r . /tmp/copy", "pytest -q > /tmp/out.txt 2>&1", "git log --oneline -5"]:
         assert check_tool("Bash", {"command": cmd}, read_only=True).allowed, cmd
+
+
+def test_a_command_right_after_a_closing_bracket_is_judged():
+    # Issue 43: shlex hands back ");" as one word, so the next command hid inside the one before it.
+    for cmd in ["x=$(pwd); git push origin main", "(true); rm -rf /", "(true)&& git push origin main",
+                "(cd sub);git push --force origin x", "a=1;(git push origin main)"]:
+        assert not check_command(cmd).allowed, cmd
+    assert not check_command("(./init.sh test); git stash", read_only=True).allowed
+
+
+def test_operators_that_hold_punctuation_still_read_as_one():
+    for cmd in ["ls 2>&1 | head", "echo hi >&2", "cat <<<x", "a && (b);c", "pytest -q > /tmp/out.txt 2>&1",
+                "(cd tally) ; ls"]:
+        assert check_command(cmd).allowed, cmd

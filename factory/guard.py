@@ -287,14 +287,34 @@ def check_read(path: str) -> Verdict:
 
 # ------------------------------------------------------------------ shell commands, word by word
 
+# Shell operators, longest first. shlex hands back a run of punctuation as one
+# word (");", ")&&", ";(" ...), so each run is cut into these before the split.
+OPERATORS = ("&>>", "<<<", ";;", "&&", "||", "|&", ">>", ">|", "&>", ">&", "<&", "<<", "<>",
+             ";", "&", "|", "(", ")", "<", ">")
+PUNCT_RUN = re.compile(r"^[;&|()<>]+$")
+
+
+def _cut_operators(word: str) -> list[str]:
+    """Cut a run of shell punctuation into the operators it holds, longest match first."""
+    if word in OPERATORS or not PUNCT_RUN.match(word):
+        return [word]
+    out, i = [], 0
+    while i < len(word):
+        op = next(o for o in OPERATORS if word.startswith(o, i))
+        out.append(op)
+        i += len(op)
+    return out
+
+
 def _words(command: str) -> list[str]:
     lex = shlex.shlex(command, posix=True, punctuation_chars=True)
     lex.whitespace_split = True
     lex.commenters = ""
     try:
-        return list(lex)
+        words = list(lex)
     except ValueError:  # an open quote or a here-document: fall back to a plain split
-        return re.findall(r"[^\s;|&()<>]+|&&|\|\||>>|[;|&()<>]", command)
+        words = re.findall(r"[^\s;|&()<>]+|[;|&()<>]+", command)
+    return [part for w in words for part in _cut_operators(w)]
 
 
 def _segments(command: str) -> list[list[str]]:

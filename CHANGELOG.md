@@ -4,6 +4,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+- The guard now reads a command that comes right after a closing bracket, as in `x=$(pwd); git push origin main` ([#43](https://github.com/itguruhaseeb/software-factory/issues/43)). The offline eval replays 80 tool calls; the guard blocks 44 of 46 and allows 34 of 34.
 - Every release is now archived on Zenodo with a DOI. The README badge and `CITATION.cff` carry the DOI that stands for all versions: `10.5281/zenodo.25641571`.
 - The README, the deploy guide and the workflow template point at the release tag `v0.3.1`.
 
