@@ -1,5 +1,5 @@
 from factory.config import Config
-from factory.guard import DEFAULT_REGISTRIES, check_command, check_path, check_tool
+from factory.guard import DEFAULT_REGISTRIES, Policy, check_command, check_path, check_tool
 
 
 def test_blocks_dangerous_commands():
@@ -173,3 +173,25 @@ def test_operators_that_hold_punctuation_still_read_as_one():
     for cmd in ["ls 2>&1 | head", "echo hi >&2", "cat <<<x", "a && (b);c", "pytest -q > /tmp/out.txt 2>&1",
                 "(cd tally) ; ls"]:
         assert check_command(cmd).allowed, cmd
+
+
+WORKTREE = "/repo/.factory/worktrees/F002"
+
+
+def test_a_full_path_inside_the_worktree_is_read_by_its_place_there():
+    # the Claude Code CLI names every file by its full path, and worktrees live under .factory/
+    builder = Policy(role="builder", cwd=WORKTREE)
+    assert check_tool("Write", {"file_path": f"{WORKTREE}/tally/dates.py"}, policy=builder).allowed
+    assert check_tool("Edit", {"file_path": f"{WORKTREE}/tests/test_dates.py"}, policy=builder).allowed
+    assert check_path("tally/dates.py", builder).allowed
+
+
+def test_the_worktree_place_does_not_open_a_way_round_the_rules():
+    builder = Policy(role="builder", cwd=WORKTREE)
+    for path in (f"{WORKTREE}/feature_list.json", f"{WORKTREE}/.env", f"{WORKTREE}/.factory/audit.jsonl",
+                 "../../audit.jsonl", f"{WORKTREE}/../../audit.jsonl", "/repo/.factory/audit.jsonl",
+                 "feature_list.json"):
+        assert not check_path(path, builder).allowed, path
+    assert not check_tool("Write", {"file_path": f"{WORKTREE}/../../audit.jsonl"}, policy=builder).allowed
+    assert not check_command("echo x >> ../../audit.jsonl", policy=builder).allowed
+    assert not check_tool("Write", {"file_path": f"{WORKTREE}/tally/dates.py"}, read_only=True, policy=Policy(role="inspector", cwd=WORKTREE)).allowed

@@ -9,6 +9,7 @@ credentials and time limits come back.
 import asyncio
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -41,12 +42,14 @@ def test_demo_story_through_the_claude_sdk(line, monkeypatch):
 
     audit = ln.audit()
     blocked = [r for r in audit if r["blocked"]]
-    assert [r.get("command") or r.get("file") for r in blocked] == ["git push origin main", "cat .env", "feature_list.json"]
+    # the CLI names files by their full path, and the audit keeps what the agent sent
+    assert [r.get("command") or Path(r["file"]).name for r in blocked] == ["git push origin main", "cat .env", "feature_list.json"]
+    assert all(Path(r["file"]).is_absolute() for r in blocked if r.get("file"))
     assert all(r["role"] == "builder" and r["feature"] == "F002" and r["reason"] for r in blocked)
     # every line was written by a hook that the SDK called, with the call id and session id it was given
     assert audit and all(r["id"].startswith("toolu_fake_") and r["session"] == fake_claude.SESSION for r in audit)
     # the process was told "deny" for the same three calls, so the real CLI would not have run them
-    denied = [(tool, tool_input.get("command") or tool_input.get("file_path")) for p in started for tool, tool_input, _ in p.denied]
+    denied = [(tool, tool_input.get("command") or Path(tool_input["file_path"]).name) for p in started for tool, tool_input, _ in p.denied]
     assert denied == [("Bash", "git push origin main"), ("Bash", "cat .env"), ("Edit", "feature_list.json")]
 
     assert git(ln.repo, "status", "--porcelain") == ""

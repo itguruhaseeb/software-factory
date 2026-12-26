@@ -132,6 +132,7 @@ class FakeClaudeCode(Transport):
                 nonlocal n
                 n += 1
                 tool, tool_input = action.get("tool", ""), agents._tool_input(action)
+                tool_input = _as_the_cli_sends(tool, tool_input, job.cwd)
                 tool_use_id = f"toolu_fake_{job.role}_{job.feature_id}_{n}"
                 reply = await self._hook("PreToolUse", tool, tool_input, tool_use_id)
                 decision = reply.get("hookSpecificOutput", {})
@@ -166,6 +167,19 @@ class FakeClaudeCode(Transport):
         except Exception as e:  # show the cause in the run text instead of hanging the test
             await self._send({**base, "subtype": "error_during_execution", "is_error": True, "num_turns": 0,
                               "result": f"the fake process failed: {type(e).__name__}: {e}"})
+
+
+PATH_KEYS = ("file_path", "notebook_path")
+
+
+def _as_the_cli_sends(tool: str, tool_input: dict, cwd) -> dict:
+    """The Claude Code CLI names every file by its full path (Write and Edit take no other kind)."""
+    out = dict(tool_input)
+    for key in PATH_KEYS:
+        value = out.get(key)
+        if isinstance(value, str) and value and not value.startswith("/"):
+            out[key] = f"{str(cwd).rstrip('/')}/{value}"
+    return out
 
 
 def install(monkeypatch, **faults) -> list[FakeClaudeCode]:
