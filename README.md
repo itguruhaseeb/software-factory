@@ -149,8 +149,11 @@ Prompts ask. Hooks and permissions decide. Every hard rule lives in code:
 - **Repeated gate runs.** The tests run `gate_runs` times (default 3). One failed run fails the feature, so a flaky pass cannot get through. Every run is logged to `.factory/gate.jsonl`.
 - **Merged result.** With `merge = "local"`, features that land in the same run are tested again after each merge. A merge that breaks the tests, or conflicts, is undone.
 - **Budgets** (`factory.toml`). Turns, a spend limit per agent run, a wall-clock limit for each agent and for each test run.
+- **Loop check** (`factory/limits.py`). The same tool call three times in a row, or the same short cycle of calls, is refused, and the agent is told why. A second loop stops that agent. If the process goes on anyway, the factory closes it.
+- **Run budget.** One `factory run` has a spend limit for all its agents together (`run_budget_usd`, default 30 USD). A feature starts only when the limits of its builder and its inspector both fit in what is left. So builders that run at the same time cannot spend more than the run limit between them. A feature that does not fit waits for the next run and uses no try.
+- **A builder that did not finish is not judged.** A builder that was stopped for a loop, or that hit its turn, spend or time limit, fails the try at once. No gate run and no inspector run follow, so a run that went wrong spends nothing more.
 - **Tries.** After `max_tries` failures a feature waits for a person.
-- **Cost report.** Every run appends a table to `progress.md`: feature, role, cost, turns, how the run stopped, and the result. A run that hits the time limit shows its cost as `unknown`, not 0.
+- **Cost report.** Every run appends a table to `progress.md`: feature, role, cost, turns, how the run stopped, and the result. A run that hits the time limit shows its cost as `unknown`, not 0. The run budget counts such a run as its whole limit.
 
 The same guard also runs inside interactive or headless Claude Code (`claude -p`). `factory init --claude-hooks` installs it:
 
@@ -165,6 +168,7 @@ factory/
   orchestrator.py   the stations, the gate, parallel builders, merges
   guard.py          the hard rules (shared by SDK hooks and Claude Code hooks)
   diffcheck.py      what the gate reads in the diff
+  limits.py         the loop check and the run budget
   agents.py         agent backends: claude, scripted, or your own
   hooks.py          PreToolUse and PostToolUse callbacks, the audit log
   features.py       the feature list, the run bookkeeping, the tamper check

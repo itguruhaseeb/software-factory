@@ -3,7 +3,10 @@
 The real Claude Agent SDK runs. Only the process at the far end of its pipe is
 replaced. This transport answers the SDK's `initialize` request, asks the SDK
 to run the registered hooks around every tool call, carries the call out when
-the hooks allow it, and ends with a result message.
+the hooks allow it, and ends with a result message. When a hook answers
+"continue": false, it ends the session there, as the hooks reference says the
+real process does. `ignores_stop=True` gives a process that goes on anyway, to
+prove that the factory then closes it.
 
 The tool calls come from the same script files that drive `agent = "scripted"`.
 So one script can be replayed two ways: straight through the guard, and through
@@ -28,15 +31,25 @@ CURRENT_JOB: contextvars.ContextVar = contextvars.ContextVar("fake_claude_job", 
 SESSION = "fake-session"
 
 
+class StopSession(Exception):
+    """A hook answered "continue": false. The process ends the session."""
+
+
 class FakeClaudeCode(Transport):
-    def __init__(self, job, options, result=None, hang=None, connect_error=None):
+    def __init__(self, job, options, result=None, hang=None, connect_error=None, ignores_stop=False):
         self.job, self.options = job, options
-        self.result_override = (result(job) if callable(result) else result) or {}
+        self.result_override = dict((result(job) if callable(result) else result) or {})
+        # an error result normally means the model never answered. With after_work the work is done first.
+        self.after_work = bool(self.result_override.pop("after_work", False))
         self.hang = bool(hang(job)) if callable(hang) else bool(hang)
         self.connect_error = connect_error
+        self.ignores_stop = ignores_stop     # seconds per call for a process that goes on after a hook told it to stop
         self.hooks: dict = {}
         self.prompt = None
         self.denied: list[tuple[str, dict, str]] = []
+        self.stops: list[dict] = []          # every hook answer that told the process to stop, as it came over the wire
+        self.asked = 0                       # tool calls the process asked for
+        self.closed = False                  # the SDK closed the pipe: a real process would be gone now
         self._out: asyncio.Queue = asyncio.Queue()
         self._waiting: dict[str, asyncio.Future] = {}
         self._task: asyncio.Task | None = None
@@ -86,6 +99,7 @@ class FakeClaudeCode(Transport):
 
     async def close(self) -> None:
         self._ready = False
+        self.closed = True
         if self._task is not None and not self._task.done():
             self._task.cancel()
         await self._out.put(None)
@@ -113,6 +127,8 @@ class FakeClaudeCode(Transport):
                 if response.get("subtype") == "error":
                     raise RuntimeError(f"the SDK could not run the {event} hook: {response.get('error')}")
                 reply = response.get("response") or {}
+                if reply.get("continue") is False:
+                    self.stops.append(reply)
                 if reply.get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
                     return reply
         return reply
@@ -134,31 +150,40 @@ class FakeClaudeCode(Transport):
                 tool, tool_input = action.get("tool", ""), agents._tool_input(action)
                 tool_input = _as_the_cli_sends(tool, tool_input, job.cwd)
                 tool_use_id = f"toolu_fake_{job.role}_{job.feature_id}_{n}"
+                self.asked = n
                 reply = await self._hook("PreToolUse", tool, tool_input, tool_use_id)
                 decision = reply.get("hookSpecificOutput", {})
                 if decision.get("permissionDecision") == "deny":
                     reason = decision.get("permissionDecisionReason", "")
                     self.denied.append((tool, tool_input, reason))
                     lines.append(f"DENIED {tool}: {reason}")
+                    if reply.get("continue") is False and not self.ignores_stop:
+                        raise StopSession(reply.get("stopReason", ""))
+                    if self.ignores_stop:   # it goes on: the next model call takes this long
+                        await asyncio.sleep(float(self.ignores_stop))
                     return False, lines[-1]
                 ok, line = await asyncio.to_thread(agents._do, action, job, script_dir)
                 await self._hook("PostToolUse", tool, tool_input, tool_use_id)
                 lines.append(line)
                 return ok, line
 
-            failed_at_once = bool(self.result_override.get("is_error"))   # the model never answered: no tool call ran
-            for action in ([] if failed_at_once else entry.get("actions", [])):
-                await call(action)
+            # an error result with no work: the model never answered, so no tool call ran
+            failed_at_once = bool(self.result_override.get("is_error")) and not self.after_work
             structured = None
-            if job.role == "inspector":
-                reasons = list(entry.get("reasons", []))
-                for check in ([] if failed_at_once else entry.get("checks", [])):
-                    ok, line = await call({"tool": "Bash", "command": check["command"]})
-                    if not ok:
-                        reasons.append(f"{check.get('name', check['command'])}: {line.splitlines()[-1][:300]}")
-                structured = {"verdict": "fail" if reasons else entry.get("verdict", "pass"), "reasons": reasons}
+            try:
+                for action in ([] if failed_at_once else entry.get("actions", [])):
+                    await call(action)
+                if job.role == "inspector":
+                    reasons = list(entry.get("reasons", []))
+                    for check in ([] if failed_at_once else entry.get("checks", [])):
+                        ok, line = await call({"tool": "Bash", "command": check["command"]})
+                        if not ok:
+                            reasons.append(f"{check.get('name', check['command'])}: {line.splitlines()[-1][:300]}")
+                    structured = {"verdict": "fail" if reasons else entry.get("verdict", "pass"), "reasons": reasons}
+            except StopSession:
+                structured = None   # the session ended where the hook stopped it: no more calls, no verdict
             result = {**base, "subtype": "success", "is_error": False, "num_turns": n,
-                      "total_cost_usd": float(entry.get("cost", 0.0)), "result": "\n".join(lines),
+                      "total_cost_usd": agents.script_cost(entry, n), "result": "\n".join(lines),
                       "structured_output": structured}
             result.update(self.result_override)
             await self._send(result)

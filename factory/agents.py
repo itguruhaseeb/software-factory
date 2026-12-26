@@ -25,6 +25,7 @@ from pathlib import Path
 from .config import Config
 from .guard import Policy, check_tool
 from .hooks import audit_record, build_hooks, write_audit
+from .limits import LoopWatch
 
 
 class AgentUnavailable(Exception):
@@ -39,7 +40,7 @@ class RunResult:
     structured: dict | None = None
     role: str = ""
     turns: int = 0
-    stop: str = ""  # "done", "error" or "time limit"
+    stop: str = ""  # "done", "error", "time limit", "turn limit", "budget" or "loop"
     cost_known: bool = True
 
 
@@ -58,6 +59,7 @@ class AgentJob:
     policy: Policy
     audit_file: Path
     output_format: dict | None = None
+    watch: LoopWatch | None = None   # the loop check for this run. Your own runner should call watch.see() for each tool call.
 
 
 def prompt(name: str) -> str:
@@ -110,12 +112,51 @@ def api_failure(text: str, status: int | None, terminal: str | None) -> str | No
     return None
 
 
+STOP_GRACE_S = 5.0   # after the loop check stops a run, the process gets this long to end the session and report its cost
+_LIMIT_STOPS = {"error_max_turns": "turn limit", "error_max_budget_usd": "budget"}
+
+
+async def _drive(work, halted: asyncio.Event, timeout: float) -> str:
+    """Run `work` to its end. Returns "" when it ended by itself, or "loop" or "time limit" when it was stopped.
+
+    A run that does not end by itself is cancelled. That closes the SDK's pipe and
+    ends the process, so a stopped run cannot go on spending in the background.
+    """
+    task = asyncio.ensure_future(work)
+    flag = asyncio.ensure_future(halted.wait())
+    try:
+        await asyncio.wait({task, flag}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        if halted.is_set():
+            if not task.done():   # the hook told the process to stop: wait a moment for its last message
+                await asyncio.wait({task}, timeout=STOP_GRACE_S)
+            if not task.done():   # it went on anyway
+                task.cancel()
+                await asyncio.wait({task})
+            elif not task.cancelled():
+                task.exception()  # whatever the process said on its way out, the stop is ours
+            return "loop"
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task})
+            return "time limit"
+        task.result()             # raise what the run raised
+        return ""
+    finally:
+        flag.cancel()
+        if not task.done():
+            task.cancel()
+
+
 async def _run_claude(job: AgentJob) -> RunResult:
     try:
         from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
     except ImportError as e:
         raise AgentUnavailable("The Claude Agent SDK is not installed. Run: pip install claude-agent-sdk") from e
 
+    watch = job.watch
+    halted = asyncio.Event()
+    if watch is not None:
+        watch.notify = halted.set
     opts = ClaudeAgentOptions(
         system_prompt=prompt(job.role),
         allowed_tools=job.tools,
@@ -124,13 +165,14 @@ async def _run_claude(job: AgentJob) -> RunResult:
         max_turns=job.max_turns,
         max_budget_usd=job.budget,
         model=job.cfg.model,
-        hooks=build_hooks(job.audit_file, job.role, job.feature_id, job.read_only, policy=job.policy),
+        hooks=build_hooks(job.audit_file, job.role, job.feature_id, job.read_only, policy=job.policy, watch=watch),
         output_format=job.output_format,
     )
     text, cost, structured, ok, turns, got_result, api_status, terminal = "", 0.0, None, False, 0, False, None, None
+    subtype = ""
 
     async def consume():
-        nonlocal text, cost, structured, ok, turns, got_result, api_status, terminal
+        nonlocal text, cost, structured, ok, turns, got_result, api_status, terminal, subtype
         async for msg in query(prompt=job.task, options=opts):
             if isinstance(msg, ResultMessage):
                 got_result = True
@@ -141,15 +183,27 @@ async def _run_claude(job: AgentJob) -> RunResult:
                 turns = getattr(msg, "num_turns", 0) or 0
                 api_status = getattr(msg, "api_error_status", None)
                 terminal = getattr(msg, "terminal_reason", None)
+                subtype = getattr(msg, "subtype", "") or ""
+
+    def limit_stop() -> str:
+        """Name the limit that an error result reports, and say so when the process gave no text."""
+        nonlocal text
+        why = _LIMIT_STOPS.get(subtype, "error")
+        if why == "turn limit" and not text.strip():
+            text = f"{job.role} hit the turn limit of {job.max_turns} turns"
+        if why == "budget" and not text.strip():
+            text = f"{job.role} hit the spend limit of {job.budget:.2f} USD"
+        return why
 
     stop = "done"
     try:
-        await asyncio.wait_for(consume(), timeout=job.cfg.run_timeout_s)
-        if not ok:
-            stop = "error"
-    except asyncio.TimeoutError:
-        text = f"{job.role} hit the time limit of {job.cfg.run_timeout_s}s"
-        stop = "time limit"
+        how = await _drive(consume(), halted, job.cfg.run_timeout_s)
+        if how == "loop":
+            ok, stop, text = False, "loop", watch.stopped
+        elif how == "time limit":
+            ok, stop, text = False, "time limit", f"{job.role} hit the time limit of {job.cfg.run_timeout_s}s"
+        elif not ok:
+            stop = limit_stop()
     except Exception as e:  # the SDK could not start or lost the CLI
         name = type(e).__name__
         if name in ("CLINotFoundError", "FileNotFoundError"):
@@ -157,10 +211,12 @@ async def _run_claude(job: AgentJob) -> RunResult:
         # After an error result the CLI exits with a failure, and the SDK raises what the result already said.
         api_status = api_status or getattr(e, "api_error_status", None)
         terminal = terminal or getattr(e, "terminal_reason", None)
-        if not (got_result and not ok and name == "ResultError"):
-            text = f"{job.role} run failed: {name}: {e}"
-        ok, stop = False, "error"
-    if not ok:
+        if got_result and not ok and name == "ResultError":
+            stop = limit_stop()
+        else:
+            text, stop = f"{job.role} run failed: {name}: {e}", "error"
+        ok = False
+    if stop == "error":
         reason = api_failure(text, api_status, terminal)
         if reason:
             said = f" The CLI said: {text.strip()[:300]}" if text.strip() else ""
@@ -238,25 +294,44 @@ def _tool_input(action: dict) -> dict:
 
 
 def _guarded(action: dict, job: AgentJob, script_dir: Path, n: int) -> tuple[bool, str]:
-    """One tool call through the guard and the audit log, as the SDK hooks do it."""
+    """One tool call through the loop check, the guard and the audit log, as the SDK hooks do it."""
     tool, tool_input = action.get("tool", ""), _tool_input(action)
     call_id = f"scripted-{job.role}-{job.feature_id}-{n}"
-    verdict = check_tool(tool, tool_input, job.read_only, policy=job.policy)
-    if not verdict.allowed:
+    refused = job.watch.see(tool, tool_input) if job.watch is not None else ""
+    if not refused:
+        verdict = check_tool(tool, tool_input, job.read_only, policy=job.policy)
+        refused = "" if verdict.allowed else verdict.reason
+    if refused:
         write_audit(job.audit_file, audit_record(job.role, job.feature_id, tool, tool_input, call_id,
-                                                 "scripted", blocked=True, reason=verdict.reason))
-        return False, f"DENIED {tool}: {verdict.reason}"
+                                                 "scripted", blocked=True, reason=refused))
+        return False, f"DENIED {tool}: {refused}"
     ok, line = _do(action, job, script_dir)
     write_audit(job.audit_file, audit_record(job.role, job.feature_id, tool, tool_input, call_id, "scripted"))
     return ok, line
 
 
+def script_cost(entry: dict, asked: int) -> float:
+    """What a scripted run cost. A run that was stopped early pays for the share of its calls that it asked for."""
+    cost = float(entry.get("cost", 0.0))
+    total = len(entry.get("actions", [])) + len(entry.get("checks", []))
+    return cost if not total or asked >= total else cost * asked / total
+
+
 def _scripted_sync(job: AgentJob, entry: dict, script_dir: Path) -> RunResult:
     lines, n = [], 0
+
+    def halted() -> bool:
+        return job.watch is not None and bool(job.watch.stopped)
+
+    def stopped_for_a_loop() -> RunResult:
+        return RunResult(False, job.watch.stopped, script_cost(entry, n), None, role=job.role, turns=n, stop="loop")
+
     for action in entry.get("actions", []):
         n += 1
         _, line = _guarded(action, job, script_dir, n)
         lines.append(line)
+        if halted():
+            return stopped_for_a_loop()
     structured = None
     if job.role == "inspector":
         reasons = list(entry.get("reasons", []))
@@ -264,6 +339,8 @@ def _scripted_sync(job: AgentJob, entry: dict, script_dir: Path) -> RunResult:
             n += 1
             ok, line = _guarded({"tool": "Bash", "command": check["command"]}, job, script_dir, n)
             lines.append(line)
+            if halted():
+                return stopped_for_a_loop()
             if not ok:
                 reasons.append(f"{check.get('name', check['command'])}: {line.splitlines()[-1][:300]}")
         verdict = "fail" if reasons else entry.get("verdict", "pass")

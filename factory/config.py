@@ -29,6 +29,8 @@ class Config:
     builder_budget_usd: float = 5.0         # hard spend limit per builder run (SDK max_budget_usd)
     inspector_budget_usd: float = 2.0
     run_timeout_s: int = 3600               # wall-clock limit per agent run
+    loop_limit: int = 3                     # the same tool call this many times in a row is a loop. 0 turns the check off.
+    run_budget_usd: float = 30.0            # hard spend limit for one `factory run`, all agents together
     model: str | None = None                # None uses the SDK default (the latest model)
     merge: str = "branch"                   # "branch": leave a branch for a PR. "local": merge into the base branch.
     base_branch: str = "main"
@@ -82,11 +84,23 @@ class Config:
                     "builder_max_turns", "inspector_max_turns", "run_timeout_s", "gate_timeout_s"):
             if getattr(self, key) < 1:
                 raise ConfigError(f"{FILE}: {key} must be 1 or more")
-        for key in ("builder_budget_usd", "inspector_budget_usd"):
+        for key in ("builder_budget_usd", "inspector_budget_usd", "run_budget_usd"):
             if getattr(self, key) <= 0:
                 raise ConfigError(f"{FILE}: {key} must be more than 0")
+        if self.loop_limit < 0 or self.loop_limit == 1:
+            raise ConfigError(f"{FILE}: loop_limit must be 2 or more, or 0 to turn the loop check off")
+        if self.run_budget_usd < self.feature_budget_usd:
+            raise ConfigError(
+                f"{FILE}: run_budget_usd is {self.run_budget_usd:.2f}, but one feature can need "
+                f"{self.feature_budget_usd:.2f} (builder_budget_usd + inspector_budget_usd). "
+                "Raise run_budget_usd or lower the two agent limits.")
         if not self.test_command.strip():
             raise ConfigError(f"{FILE}: test_command is empty")
+
+    @property
+    def feature_budget_usd(self) -> float:
+        """The most one feature can cost in one run: its builder and its inspector, each at its limit."""
+        return self.builder_budget_usd + self.inspector_budget_usd
 
     def policy(self, role: str = "", cwd: Path | str | None = None) -> Policy:
         """The guard rules for one agent run."""

@@ -60,6 +60,8 @@ def checks(repo: Path, run_tests: bool = False) -> list[tuple[str, str, str]]:
     else:
         out.append(_line(OK, "the working tree is clean"))
 
+    out.extend(spend_lines(cfg))
+
     if cfg.test_command.startswith("./init.sh"):
         init = repo / "init.sh"
         if not init.exists():
@@ -118,6 +120,28 @@ def checks(repo: Path, run_tests: bool = False) -> list[tuple[str, str, str]]:
                      "running inside a container or a CI runner" if walled else "not inside a container",
                      "The guard is not a security boundary. Run the factory in a container or a sandbox: "
                      "see sandbox/README.md."))
+    return out
+
+
+def spend_lines(cfg: Config) -> list[tuple[str, str, str]]:
+    """What a run can spend at most, worked out from the settings before any money is spent."""
+    one = cfg.feature_budget_usd
+    loops = (f"the same tool call {cfg.loop_limit} times in a row is refused, and a second loop stops that agent"
+             if cfg.loop_limit else "the loop check is off (loop_limit = 0)")
+    out = [_line(OK, f"spend limits: one run {cfg.run_budget_usd:.2f} USD, one feature {one:.2f} "
+                     f"(builder {cfg.builder_budget_usd:.2f}, inspector {cfg.inspector_budget_usd:.2f}); {loops}")]
+    if not cfg.loop_limit:
+        out.append(_line(WARN, "nothing stops an agent that repeats one call until it reaches its turn or spend limit",
+                         "Set loop_limit to 3, unless you have a reason to keep it off."))
+    at_once = min(cfg.parallel_builders, cfg.max_features_per_run)
+    fits = int(cfg.run_budget_usd // one)
+    if at_once * one > cfg.run_budget_usd:
+        out.append(_line(WARN, f"{at_once} features at the same time can need {at_once * one:.2f} USD, but run_budget_usd "
+                               f"is {cfg.run_budget_usd:.2f}: at most {fits} will run at the same time",
+                         f"Raise run_budget_usd to {at_once * one:.2f} or more, or lower parallel_builders."))
+    elif cfg.max_features_per_run * one > cfg.run_budget_usd:
+        out.append(_line(OK, f"a run starts at most {fits} features if each one spends its whole limit; "
+                             "the rest wait for the next run and use no try"))
     return out
 
 

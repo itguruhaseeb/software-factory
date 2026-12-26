@@ -4,7 +4,24 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- **A builder that repeated one call was not stopped.** It ran until it reached its turn limit or its spend limit. With three builders at the same time, three loops ran side by side. The new loop check sees every tool call an agent asks for. The same call, or the same cycle of up to four calls, `loop_limit` times in a row (default 3) is refused, and the agent is told why. A second loop in the same run stops the agent. In a test with scripted agents, three builders that each repeat one call 40 times made 120 calls before the fix and make 12 now. The script prices a full builder run at 5.00 USD, so the run total falls from 15.00 to 1.50. No model ran in this test. A call that the guard refuses counts too, so an agent that asks for a blocked command again and again is stopped as well.
+- **A stopped run could go on in the background.** The hook tells the Claude Code process to end the session. If the process goes on anyway, the factory closes its pipe after five seconds. The scripted backend stops at once. Your own runner gets the same check as `job.watch`.
+- **One run had no spend limit of its own.** Only each agent had one, so the most a run could spend grew with `max_features_per_run`. `run_budget_usd` (default 30.00) is a hard limit for one `factory run`, the planner included. A feature starts only when the limits of its builder and its inspector both fit in what is left, so builders that run at the same time cannot pass the limit between them. A feature that does not fit is listed as `not started`, uses no try, and waits for the next run. A run with no cost figure, such as one that hit the time limit, counts as its whole limit.
+- **A builder that did not finish was still judged.** A builder that hit its turn, spend or time limit and left changes went on to the gate and the inspector, which cost more money and could pass partial work. It now fails the try at once, with the reason in the message. The same holds for an inspector that did not finish ([#21](https://github.com/itguruhaseeb/software-factory/issues/21)).
+- The planner's cost was missing from the cost report and from the total of the run.
+
+### Added
+
+- Settings `loop_limit` and `run_budget_usd`. A `run_budget_usd` that is smaller than one feature's two agent limits stops the run before anything is spent.
+- `factory doctor` prints what a run can spend at most, and warns when the run budget is too small for the builders that run at the same time.
+- The cost report names the limit that ended a run: `loop`, `turn limit`, `budget` or `time limit`, not only `error`.
+- `.factory/last_run.json` and the webhook carry `run_budget_usd` and `not_started`.
+
+### Changed
+
+- With the default settings a run behaves as before. If you raised `max_features_per_run` or `parallel_builders`, raise `run_budget_usd` too: `factory doctor` says to what.
 
 ## [0.3.2] - 2026-12-26
 

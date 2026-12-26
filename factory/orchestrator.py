@@ -20,6 +20,7 @@ from . import gitops as G
 from .agents import AgentJob, AgentUnavailable, RunResult, prompt, run_agent as _run_job  # noqa: F401
 from .config import Config, ConfigError
 from .diffcheck import diff_problems
+from .limits import LoopWatch, RunBudget
 
 READ_TOOLS = ["Read", "Glob", "Grep"]
 BUILD_TOOLS = READ_TOOLS + ["Write", "Edit", "Bash"]
@@ -51,6 +52,7 @@ class Outcome:
     cost: float = 0.0
     notes: list[str] = field(default_factory=list)   # what the builder wrote for the next session
     branch: str = ""
+    started: bool = True    # False: the run budget had no room for it. No agent ran and no try is used.
 
 
 async def run_agent(role: str, task: str, cwd: Path, cfg: Config, tools: list[str],
@@ -61,8 +63,20 @@ async def run_agent(role: str, task: str, cwd: Path, cfg: Config, tools: list[st
     job = AgentJob(role=role, task=task, cwd=cwd, repo=repo, cfg=cfg, tools=tools, feature_id=feature_id,
                    max_turns=max_turns, budget=budget, read_only=read_only,
                    policy=cfg.policy(role, cwd), audit_file=repo / ".factory" / "audit.jsonl",
-                   output_format=output_format)
+                   output_format=output_format, watch=LoopWatch(cfg.loop_limit))
     return await _run_job(job)
+
+
+def counted_cost(r: RunResult, limit: float) -> float:
+    """What one agent run takes from the run budget. A run with no cost figure counts as its whole limit."""
+    return r.cost if r.cost_known else limit
+
+
+def stopped_early(r: RunResult) -> str:
+    """Why an agent run did not finish, or "" when it did."""
+    if r.ok and r.stop in ("", "done"):
+        return ""
+    return r.stop if r.stop not in ("", "done") else "error"
 
 
 def cost_report(rows: list[tuple[str, RunResult, bool]]) -> str:
@@ -163,17 +177,25 @@ def new_lines(before: str, after: str, limit: int = 12) -> list[str]:
 
 # ---------------------------------------------------------------- stations
 
-async def intake_and_plan(repo: Path, request: str, cfg: Config) -> None:
-    """Stations 01 and 02: turn a request into a feature list with done rules."""
+async def intake_and_plan(repo: Path, request: str, cfg: Config, budget: RunBudget | None = None) -> RunResult | None:
+    """Stations 01 and 02: turn a request into a feature list with done rules. Returns the planner's run, if one ran."""
     if (repo / F.FILE).exists():
-        return
+        return None
     task = (
         f"REQUEST:\n{request}\n\n"
         f"Write {F.FILE}, progress.md, and init.sh in the repository root, as your instructions describe. "
         "Do not write product code."
     )
-    res = await run_agent("planner", task, repo, cfg, BUILD_TOOLS, "plan",
-                          cfg.builder_max_turns, cfg.builder_budget_usd, read_only=False, repo=repo)
+    need, counted = cfg.builder_budget_usd, 0.0
+    if budget is not None:
+        await budget.reserve(need)   # the first agent of a run: the settings check made sure it fits
+    try:
+        res = await run_agent("planner", task, repo, cfg, BUILD_TOOLS, "plan",
+                              cfg.builder_max_turns, need, read_only=False, repo=repo)
+        counted = counted_cost(res, need)
+    finally:
+        if budget is not None:
+            await budget.settle(need, counted)
     try:
         feats = F.load(repo)
     except F.FeatureListError as e:
@@ -191,6 +213,7 @@ async def intake_and_plan(repo: Path, request: str, cfg: Config) -> None:
             G.git(repo, "add", name, check=False)
     G.git(repo, "-c", "user.name=software-factory", "-c", "user.email=factory@localhost",
           "commit", "-m", f"factory: plan {len(feats)} features", check=False)
+    return res
 
 
 def _merge_and_regate(repo: Path, branch: str, feature_id: str, cfg: Config, base_start: str) -> tuple[bool, str]:
@@ -213,10 +236,13 @@ def _merge_and_regate(repo: Path, branch: str, feature_id: str, cfg: Config, bas
 
 async def build_inspect_gate(repo: Path, feat: F.Feature, cfg: Config, sem: asyncio.Semaphore,
                              runs: list[RunResult] | None = None, merge_lock: asyncio.Lock | None = None,
-                             base_start: str = "") -> Outcome:
+                             base_start: str = "", budget: RunBudget | None = None) -> Outcome:
     """Stations 03, 04 and 05 for one feature, in its own worktree.
 
     Every agent run is appended to `runs` (when given) for the cost report.
+    With a run budget, the feature starts only when the limits of its builder and
+    its inspector both fit in what is left. So the run limit holds even when
+    several builders run at the same time and every one of them goes wrong.
     """
     runs = runs if runs is not None else []
     merge_lock = merge_lock or asyncio.Lock()
@@ -228,8 +254,14 @@ async def build_inspect_gate(repo: Path, feat: F.Feature, cfg: Config, sem: asyn
         return out
 
     async with sem:
-        wt = G.add_worktree(repo, feat.id, cfg.base_branch)
+        need, counted, wt = cfg.feature_budget_usd, 0.0, None
+        if budget is not None and not await budget.reserve(need):
+            out.started = False
+            out.note = (f"not started. The run budget of {budget.limit:.2f} USD (run_budget_usd) has "
+                        f"{budget.left:.2f} left, and one feature can need {need:.2f}. The next run picks it up.")
+            return out
         try:
+            wt = G.add_worktree(repo, feat.id, cfg.base_branch)
             before = F.load(wt)
             progress_before = _read(wt / "progress.md")
             task = (
@@ -240,8 +272,12 @@ async def build_inspect_gate(repo: Path, feat: F.Feature, cfg: Config, sem: asyn
             b = await run_agent("builder", task, wt, cfg, BUILD_TOOLS, feat.id,
                                 cfg.builder_max_turns, cfg.builder_budget_usd, read_only=False, repo=repo)
             out.cost += b.cost
+            counted += counted_cost(b, cfg.builder_budget_usd)
             runs.append(b)
             out.notes = new_lines(progress_before, _read(wt / "progress.md"))
+            early = stopped_early(b)
+            if early:  # a builder that did not finish is not judged: no gate run, no inspector, no more spend
+                return fail(f"Builder stopped early ({early}): {_last_line(b.text)}")
             try:
                 problems = F.check_no_tampering(before, F.load(wt))
             except F.FeatureListError as e:
@@ -252,8 +288,7 @@ async def build_inspect_gate(repo: Path, feat: F.Feature, cfg: Config, sem: asyn
             G.restore_owned(wt, cfg.base_branch, ["progress.md", F.STATE_FILE])
             G.commit_all(wt, f"factory: build {feat.id}")
             if not G.has_changes(wt, cfg.base_branch):
-                early = f" The builder run stopped early ({b.stop}): {b.text[-300:]}" if b.stop not in ("", "done") else ""
-                return fail("Builder made no change." + early)
+                return fail("Builder made no change.")
 
             if cfg.diff_checks:
                 found = diff_problems(wt, cfg.base_branch, cfg.fixture_paths)
@@ -272,7 +307,11 @@ async def build_inspect_gate(repo: Path, feat: F.Feature, cfg: Config, sem: asyn
                                 feat.id, cfg.inspector_max_turns, cfg.inspector_budget_usd, read_only=True,
                                 output_format={"type": "json_schema", "schema": VERDICT_SCHEMA}, repo=repo)
             out.cost += i.cost
+            counted += counted_cost(i, cfg.inspector_budget_usd)
             runs.append(i)
+            early = stopped_early(i)
+            if early:
+                return fail(f"Inspector stopped early ({early}): {_last_line(i.text)}")
             verdict = i.structured or _parse_verdict(i.text)
             if not verdict or verdict.get("verdict") != "pass":
                 reasons = "; ".join((verdict or {}).get("reasons", [])) or i.text[-800:]
@@ -296,7 +335,10 @@ async def build_inspect_gate(repo: Path, feat: F.Feature, cfg: Config, sem: asyn
             out.ok, out.note = True, f"passed tests and inspection on {out.branch}"
             return out
         finally:
-            G.remove_worktree(repo, wt)
+            if wt is not None:
+                G.remove_worktree(repo, wt)
+            if budget is not None:
+                await budget.settle(need, counted)
 
 
 def _parse_verdict(text: str) -> dict | None:
@@ -333,9 +375,12 @@ def write_summary(repo: Path, cfg: Config, outcomes: list[Outcome], total: float
         "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
         "seconds": round(time.time() - started, 1),
         "cost_usd": round(total, 2),
+        "run_budget_usd": cfg.run_budget_usd,
         "passed": sum(o.ok for o in outcomes),
-        "failed": sum(not o.ok for o in outcomes),
-        "features": [{"id": o.feature_id, "result": "pass" if o.ok else "fail", "note": o.note.splitlines()[0][:300],
+        "failed": sum(o.started and not o.ok for o in outcomes),
+        "not_started": sum(not o.started for o in outcomes),
+        "features": [{"id": o.feature_id, "result": "pass" if o.ok else "fail" if o.started else "not started",
+                      "note": o.note.splitlines()[0][:300],
                       "cost_usd": round(o.cost, 2),
                       "branch": o.branch if o.ok and cfg.merge == "branch" else ""} for o in outcomes],
     }
@@ -350,8 +395,10 @@ def notify(summary: dict) -> None:
     url = os.environ.get("FACTORY_WEBHOOK_URL", "").strip()
     if not url:
         return
-    lines = [f"{'PASS' if f['result'] == 'pass' else 'FAIL'} {f['id']}: {f['note']}" for f in summary["features"]]
-    text = (f"software-factory: {summary['passed']} passed, {summary['failed']} failed, "
+    marks = {"pass": "PASS", "fail": "FAIL", "not started": "WAIT"}
+    lines = [f"{marks.get(f['result'], 'FAIL')} {f['id']}: {f['note']}" for f in summary["features"]]
+    waiting = f", {summary['not_started']} not started (run budget)" if summary.get("not_started") else ""
+    text = (f"software-factory: {summary['passed']} passed, {summary['failed']} failed{waiting}, "
             f"about {summary['cost_usd']:.2f} USD\n" + "\n".join(lines))
     body = json.dumps({"text": text, **summary}).encode()
     req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
@@ -366,6 +413,7 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
     started = time.time()
     try:
         cfg = cfg or Config.load(repo)
+        cfg._validate()   # also for settings that a caller built in code
     except ConfigError as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_NOT_READY
@@ -377,10 +425,12 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
             print(f"error: {p}", file=sys.stderr)
         return EXIT_NOT_READY
     G.ignore_factory_dir(repo)
+    budget = RunBudget(cfg.run_budget_usd)
+    plan_run: RunResult | None = None
 
     try:
         if request:
-            await intake_and_plan(repo, request, cfg)
+            plan_run = await intake_and_plan(repo, request, cfg, budget)
         feats = F.load(repo)
     except AgentUnavailable as e:
         print(f"error: {e}", file=sys.stderr)
@@ -411,7 +461,7 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
 
     async def one(feat: F.Feature) -> Outcome:
         try:
-            return await build_inspect_gate(repo, feat, cfg, sem, runs[feat.id], merge_lock, base_start)
+            return await build_inspect_gate(repo, feat, cfg, sem, runs[feat.id], merge_lock, base_start, budget)
         except AgentUnavailable:
             raise
         except Exception as e:  # one broken feature must not take the others down
@@ -429,9 +479,13 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
                 for f, r in zip(todo, results)]
 
     by_id = {f.id: f for f in feats}
-    total = 0.0
+    total = plan_run.cost if plan_run else 0.0
     for o in outcomes:
         f = by_id[o.feature_id]
+        if not o.started:   # the run budget had no room: nothing ran, so nothing is charged
+            log_progress(repo, f"WAIT {o.feature_id}: {o.note}")
+            print(f"WAIT {o.feature_id}: {o.note}")
+            continue
         total += o.cost
         f.tries += 1
         if o.ok and cfg.merge == "local":
@@ -444,11 +498,13 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
         for note in o.notes:  # the builder's own words; a failed try is marked, so nobody reads it as fact
             log_progress(repo, f"NOTE {o.feature_id} (try {f.tries}{'' if o.ok else ', failed'}): {note}")
         print(f"{'PASS' if o.ok else 'FAIL'} {o.feature_id}: {first}")
-    write_cost_report(repo, [(o.feature_id, r, o.ok) for o in outcomes for r in runs[o.feature_id]])
-    F.save_state(repo, feats, {o.feature_id: "pass" if o.ok else "fail" for o in outcomes})
+    built = [o for o in outcomes if o.started]
+    write_cost_report(repo, ([("plan", plan_run, True)] if plan_run else [])
+                      + [(o.feature_id, r, o.ok) for o in built for r in runs[o.feature_id]])
+    F.save_state(repo, feats, {o.feature_id: "pass" if o.ok else "fail" for o in built})
     G.git(repo, "add", "progress.md", F.STATE_FILE, check=False)
     G.git(repo, "-c", "user.name=software-factory", "-c", "user.email=factory@localhost",
           "commit", "-m", "factory: run log", check=False)
-    print(f"Spent about {total:.2f} USD on {len(todo)} features.")
+    print(f"Spent about {total:.2f} USD on {len(built)} features. Run budget: {cfg.run_budget_usd:.2f} USD.")
     notify(write_summary(repo, cfg, outcomes, total, started))
-    return EXIT_OK if all(o.ok for o in outcomes) else EXIT_FEATURE_FAILED
+    return EXIT_OK if all(o.ok for o in built) else EXIT_FEATURE_FAILED

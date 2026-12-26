@@ -12,7 +12,9 @@ builder_max_turns = 60
 inspector_max_turns = 30
 builder_budget_usd = 5.0          # hard spend limit for one builder run
 inspector_budget_usd = 2.0
+run_budget_usd = 30.0             # hard spend limit for one factory run, all agents together
 run_timeout_s = 3600
+loop_limit = 3                    # the same tool call this many times in a row is a loop: refused once, then the agent is stopped. 0 = off
 # model = "claude-..."           # leave unset to use the SDK default
 merge = "branch"                  # "branch" leaves factory/<id> for a pull request; "local" merges into base_branch
 base_branch = "main"
