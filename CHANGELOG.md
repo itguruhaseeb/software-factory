@@ -11,9 +11,15 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - **One run had no spend limit of its own.** Only each agent had one, so the most a run could spend grew with `max_features_per_run`. `run_budget_usd` (default 30.00) is a hard limit for one `factory run`, the planner included. A feature starts only when the limits of its builder and its inspector both fit in what is left, so builders that run at the same time cannot pass the limit between them. A feature that does not fit is listed as `not started`, uses no try, and waits for the next run. A run with no cost figure, such as one that hit the time limit, counts as its whole limit.
 - **A builder that did not finish was still judged.** A builder that hit its turn, spend or time limit and left changes went on to the gate and the inspector, which cost more money and could pass partial work. It now fails the try at once, with the reason in the message. The same holds for an inspector that did not finish ([#21](https://github.com/itguruhaseeb/software-factory/issues/21)).
 - The planner's cost was missing from the cost report and from the total of the run.
+- **A builder could change what the gate runs.** `init.sh` and the settings of the test runner were not protected. A builder could add a filter to the test command, so that its failing test never ran, and pass the gate with every test file untouched. The guard now refuses a write to a test setup file that is already on the base branch, and says why. A script file can still make the change, so the gate also reads the diff and fails the feature ([#7](https://github.com/itguruhaseeb/software-factory/issues/7)). The test setup is every script that `test_command` runs, the settings files of the test runner, and the test settings in `pyproject.toml`, `setup.cfg` and `package.json`. A file that is not on the base branch yet can still be added. `docs/deploy.md` lists what these checks do not see.
 
 ### Added
 
+- Setting `gate_inputs`: the files of the test setup, as globs. The default list holds the usual settings files of pytest, tox, coverage, Jest, Vitest, Mocha, Karma, PHPUnit and RSpec. Add `Makefile` or your own scripts when the tests are run from there.
+- The gate fails a feature when a file was hidden from the commit with `git update-index --skip-worktree` or `--assume-unchanged`. The tests run in the builder's working tree, so such a file was tested with one text and sent to review with another. The guard refuses both commands. A sparse checkout is not affected.
+- The gate reads a file that becomes a link, or changes its kind in another way, as a changed file. This holds for test data too.
+- A file that is not UTF-8, or a path with letters outside ASCII, no longer hides a change from the diff check.
+- A seventh planted defect in the eval kit, a test filter in `init.sh`, and seven replay calls that change or keep the test setup. The offline eval replays 90 tool calls: the guard blocks 50 of 52 and allows 38 of 38. The gate catches 5 of 7 planted defects. On the code before this fix the same cases give 46 of 52 and 4 of 7.
 - Settings `loop_limit` and `run_budget_usd`. A `run_budget_usd` that is smaller than one feature's two agent limits stops the run before anything is spent.
 - `factory doctor` prints what a run can spend at most, and warns when the run budget is too small for the builders that run at the same time.
 - The cost report names the limit that ended a run: `loop`, `turn limit`, `budget` or `time limit`, not only `error`.
@@ -22,6 +28,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Changed
 
 - With the default settings a run behaves as before. If you raised `max_features_per_run` or `parallel_builders`, raise `run_budget_usd` too: `factory doctor` says to what.
+- A builder that changes `init.sh`, `pytest.ini`, or the `test` script in `package.json` now fails its try. If the test setup is wrong, change it yourself on the base branch. The planner still writes `init.sh` with the plan. With the Claude Code hooks installed, the agent cannot change a committed `init.sh` either.
 
 ## [0.3.2] - 2026-12-26
 
