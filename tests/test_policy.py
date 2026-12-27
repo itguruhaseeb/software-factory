@@ -37,6 +37,38 @@ def test_existing_test_data_is_read_only_new_files_are_fine(repo):
                       policy=Config(fixture_paths=[]).policy("builder", repo)).allowed
 
 
+def test_existing_test_setup_is_read_only_a_new_settings_file_is_fine(repo):
+    (repo / "init.sh").write_text("#!/usr/bin/env bash\npython -m pytest -q\n")
+    (repo / "web").mkdir()
+    (repo / "web" / "jest.config.js").write_text("module.exports = {}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "test setup")
+    policy = Config().policy("builder", repo)
+    for path in ["init.sh", str(repo / "init.sh"), "web/jest.config.js"]:
+        verdict = check_tool("Edit", {"file_path": path}, policy=policy)
+        assert not verdict.allowed and "test setup" in verdict.reason, path
+    assert not check_tool("Bash", {"command": "sed -i 's/-q/-q -k smoke/' init.sh"}, policy=policy).allowed
+    assert check_tool("Bash", {"command": "./init.sh test"}, policy=policy).allowed
+    # not on the base branch yet: a builder may add it
+    assert check_tool("Write", {"file_path": "pytest.ini"}, policy=policy).allowed
+    assert check_tool("Write", {"file_path": "api/jest.config.js"}, policy=policy).allowed
+    # the planner writes init.sh with the plan
+    assert check_tool("Write", {"file_path": "init.sh"}, policy=Config().policy("planner", repo)).allowed
+
+
+def test_gate_inputs_from_config(tmp_path):
+    (tmp_path / "factory.toml").write_text(
+        '[factory]\ntest_command = "make test"\ngate_inputs = ["Makefile", "ci/*.sh"]\n')
+    policy = Config.load(tmp_path).policy("builder")
+    assert not check_tool("Edit", {"file_path": "Makefile"}, policy=policy).allowed
+    assert not check_tool("Bash", {"command": "echo 'exit 0' > ci/unit.sh"}, policy=policy).allowed
+    assert check_tool("Edit", {"file_path": "pytest.ini"}, policy=policy).allowed     # the list was replaced
+    assert check_tool("Edit", {"file_path": "init.sh"}, policy=policy).allowed        # make test names no script
+    (tmp_path / "factory.toml").write_text('[factory]\ngate_inputs = "init.sh"\n')
+    with pytest.raises(ConfigError, match="gate_inputs must be a list of strings"):
+        Config.load(tmp_path)
+
+
 def test_only_the_planner_writes_the_feature_list():
     assert check_tool("Write", {"file_path": "feature_list.json"}, policy=Policy(role="planner")).allowed
     for role in ("builder", "inspector"):
