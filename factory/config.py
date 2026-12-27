@@ -6,7 +6,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-from .guard import DEFAULT_FIXTURES, DEFAULT_HOSTS, DEFAULT_REGISTRIES, Policy
+from .guard import DEFAULT_FIXTURES, DEFAULT_GATE_INPUTS, DEFAULT_HOSTS, DEFAULT_REGISTRIES, Policy, command_files
 
 FILE = "factory.toml"
 
@@ -41,6 +41,7 @@ class Config:
     allowed_hosts: list[str] = field(default_factory=lambda: list(DEFAULT_HOSTS))            # hosts a command may send data to
     protected_paths: list[str] = field(default_factory=list)                                 # extra globs no agent may write
     fixture_paths: list[str] = field(default_factory=lambda: list(DEFAULT_FIXTURES))         # existing test data: read-only
+    gate_inputs: list[str] = field(default_factory=lambda: list(DEFAULT_GATE_INPUTS))        # existing test setup: read-only
     warnings: list[str] = field(default_factory=list, repr=False, compare=False)
 
     @classmethod
@@ -102,6 +103,11 @@ class Config:
         """The most one feature can cost in one run: its builder and its inspector, each at its limit."""
         return self.builder_budget_usd + self.inspector_budget_usd
 
+    @property
+    def gate_files(self) -> tuple[str, ...]:
+        """The files the test command names. They belong to the test setup, whatever gate_inputs says."""
+        return command_files(self.test_command)
+
     def policy(self, role: str = "", cwd: Path | str | None = None) -> Policy:
         """The guard rules for one agent run."""
         return Policy(
@@ -109,6 +115,8 @@ class Config:
             allowed_hosts=self.allowed_hosts,
             protected_paths=self.protected_paths,
             fixture_paths=self.fixture_paths,
+            gate_inputs=self.gate_inputs,
+            gate_files=self.gate_files,
             role=role,
             cwd=str(cwd) if cwd else None,
             base_ref=self.base_branch,
