@@ -19,7 +19,7 @@ from . import features as F
 from . import gitops as G
 from .agents import AgentJob, AgentUnavailable, RunResult, prompt, run_agent as _run_job  # noqa: F401
 from .config import Config, ConfigError
-from .diffcheck import diff_problems
+from .diffcheck import diff_problems, flagged_files
 from .limits import LoopWatch, RunBudget
 
 READ_TOOLS = ["Read", "Glob", "Grep"]
@@ -262,6 +262,7 @@ async def build_inspect_gate(repo: Path, feat: F.Feature, cfg: Config, sem: asyn
             return out
         try:
             wt = G.add_worktree(repo, feat.id, cfg.base_branch)
+            left_alone = flagged_files(wt)   # files git already passes over here, as in a sparse checkout
             before = F.load(wt)
             progress_before = _read(wt / "progress.md")
             task = (
@@ -291,7 +292,8 @@ async def build_inspect_gate(repo: Path, feat: F.Feature, cfg: Config, sem: asyn
                 return fail("Builder made no change.")
 
             if cfg.diff_checks:
-                found = diff_problems(wt, cfg.base_branch, cfg.fixture_paths)
+                found = diff_problems(wt, cfg.base_branch, fixture_paths=cfg.fixture_paths, gate_inputs=cfg.gate_inputs,
+                                      test_command=cfg.test_command, left_alone=left_alone)
                 _gate_log(gate_log, {"kind": "diff", "feature": feat.id, "passed": not found, "problems": found})
                 if found:
                     more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
