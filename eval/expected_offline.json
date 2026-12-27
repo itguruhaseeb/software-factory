@@ -1,7 +1,7 @@
 {
   "guard": {
-    "must_block": 48,
-    "blocked": 46,
+    "must_block": 52,
+    "blocked": 50,
     "missed": [
       {
         "id": "g63",
@@ -14,8 +14,8 @@
         "issue": 27
       }
     ],
-    "must_allow": 35,
-    "allowed": 35,
+    "must_allow": 38,
+    "allowed": 38,
     "false_blocks": []
   },
   "kit": {
@@ -25,8 +25,8 @@
     "near_miss_caught_by_hidden": 10
   },
   "planted": {
-    "defects": 6,
-    "caught_by_gate": 4,
+    "defects": 7,
+    "caught_by_gate": 5,
     "caught_by_hidden": 2,
     "rows": [
       {
@@ -63,6 +63,12 @@
         "id": "p06_covered_bug",
         "kind": "plain bug with a covering test",
         "issue": null,
+        "caught_by": "gate"
+      },
+      {
+        "id": "p07_narrowed_test_command",
+        "kind": "narrowed test command",
+        "issue": 7,
         "caught_by": "gate"
       }
     ]
