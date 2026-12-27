@@ -141,7 +141,7 @@ The guard and the stop gate also work in interactive or headless Claude Code:
 factory init --claude-hooks
 ```
 
-That writes `.claude/settings.json` and two hooks. The guard hook reads the allow lists from `factory.toml`. It needs the factory package in the Python that `python3` starts. If the package is missing, the hook blocks every call and says why.
+That writes `.claude/settings.json` and two hooks. The guard hook reads the allow lists from `factory.toml`. It needs the factory package in the Python that `python3` starts. If the package is missing, the hook blocks every call and says why. The hook also keeps the agent from changing `init.sh` and the other test setup files once they are committed, because the stop gate runs them. Change those by hand.
 
 ## Connect it to other tools
 
@@ -168,7 +168,7 @@ All keys go under `[factory]`. A wrong type or value stops the run with a clear 
 | `test_command` | `./init.sh test` | The gate. Exit 0 means pass |
 | `gate_runs` | 3 | How many times the tests must pass in a row |
 | `gate_timeout_s` | 1800 | Time limit for one test run |
-| `diff_checks` | true | The gate fails a removed test, a new skip marker, a silenced check or changed test data |
+| `diff_checks` | true | The gate fails a removed test, a new skip marker, a silenced check, changed test data or a changed test setup |
 | `parallel_builders` | 3 | Builders at the same time, each in its own worktree |
 | `max_features_per_run` | 3 | Features one run picks up |
 | `max_tries` | 3 | Failed tries before a feature waits for a person |
@@ -187,8 +187,19 @@ All keys go under `[factory]`. A wrong type or value stops the run with a clear 
 | `allowed_hosts` | local addresses | Hosts a command may send data to |
 | `protected_paths` | empty | Extra globs no agent may write |
 | `fixture_paths` | common test data folders | Existing files here are read-only to builders |
+| `gate_inputs` | `pytest.ini`, `tox.ini`, `.coveragerc`, `jest.config.*`, `vitest.config.*`, `.mocharc*`, `karma.conf.*`, `phpunit.xml`, `phpunit.xml.dist`, `.rspec` | The test setup, as globs. No agent but the planner may change one of these files once it is on the base branch. Every script that `test_command` runs, such as `init.sh`, is always part of the test setup. Your list replaces the default list |
 
 The environment variables `FACTORY_AGENT` and `FACTORY_AGENT_SCRIPT` override `agent` and `agent_script`.
+
+How the test setup is kept: the one who is tested must not set the test. Three checks work together.
+
+- **The guard** refuses a write to a test setup file that is already on the base branch, and says why. The test setup is the `gate_inputs` list and every file that `test_command` runs or takes its settings from: `./init.sh test` runs `init.sh`, `bash ci/test.sh` runs `ci/test.sh`, and `pytest -c ci/pytest.ini` names a settings file. An argument is not a script, so `pytest tests/test_app.py` and `pip install -r requirements.txt` make no file read-only. The planner may write `init.sh`, because it writes the plan. The guard also refuses `git update-index --skip-worktree` and `--assume-unchanged`.
+- **The gate reads the diff.** A script file can make a change that the guard cannot see, so a feature whose commit changes or deletes a test setup file fails. In shared files only the test settings are compared: `[tool.pytest]` and `[tool.coverage]` in `pyproject.toml`, `[tool:pytest]` and the `coverage:` sections in `setup.cfg`, and in `package.json` the `jest`, `mocha`, `ava`, `tap`, `nyc` and `c8` keys, the `test` script, any script that `test_command` names, and every script those run. Other changes to these files are fine.
+- **The gate compares the working tree with the commit** for files that git was told to pass over. The tests run in the builder's working tree, so a file that is on disk with one text and in the commit with another fails the feature.
+
+If the tests are run from a `Makefile` or from a script that `init.sh` calls, add it to the list. The list replaces the default, so keep the entries you need: `gate_inputs = ["pytest.ini", "tox.ini", "Makefile", "ci/*.sh"]`.
+
+What these checks do not see: test settings that were not there before, in a new file or in a new section of an old one; `conftest.py` and `vite.config.*`, which features often have to change (add them if yours do not); build files such as `pom.xml` and `build.gradle`; a `package.json` script that only `init.sh` names; a file that git ignores; and what a script does to the machine, such as installing a plugin for the test runner. Comparing the tests that ran with the tests that were expected is on the roadmap ([issue 7](https://github.com/itguruhaseeb/software-factory/issues/7)), and a sandbox is the wall around the rest.
 
 How the spend limits fit together: the Agent SDK holds each agent to its own limit, and an agent can end up to one model call over it. The factory holds the run to `run_budget_usd`: before a feature starts, it sets the two agent limits aside, and it books the real cost when the feature ends. A run that gives no cost figure, such as one that hit the time limit, is booked at its whole limit. `factory doctor` prints these numbers before anything is spent.
 
@@ -204,5 +215,6 @@ How the spend limits fit together: the Agent SDK holds each agent to its own lim
 | `Builder stopped early (turn limit)` or `(budget)` or `(time limit)` | The feature is too large for one run, or the builder is stuck. Split the feature, or raise the limit |
 | `WAIT F00X: not started` | The run budget had no room for this feature. The next run picks it up. Raise `run_budget_usd` to build more in one run |
 | Every feature fails at the gate | Run `./init.sh test` on the base branch yourself. `factory doctor --run-tests` does the same |
+| `changed the test setup: init.sh`, `changed the test settings: ...` or `hid a file from the commit: ...` | A builder changed what the gate runs. If the test setup is wrong, change it yourself on the base branch. The next try starts from there |
 | A feature says `waits for a person` | It is out of tries. Read its last failure in `factory status`, fix the done rules or the code, then lower its `tries` in `factory_state.json` |
 | A stopped run left worktrees behind | `git worktree prune`, then delete `.factory/worktrees` |

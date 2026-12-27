@@ -111,7 +111,7 @@ def cmd_pr_body(a) -> int:
         lines.append(f"- Gate: `{cfg.test_command}` passed {sum(g.get('passed', False) for g in last_gate)} "
                      f"of {len(last_gate)} runs in a row")
     if cfg.diff_checks:
-        lines.append("- Diff check: no removed tests, no new skip markers, no changed test data")
+        lines.append("- Diff check: no removed tests, no new skip markers, no changed test data, no changed test setup")
     lines.append("- Inspector: a separate read-only agent checked each done rule and returned `pass`")
     if audit:
         lines.append(f"- Guard: {len(audit)} tool calls logged for this feature, {len(blocked)} blocked")

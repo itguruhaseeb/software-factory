@@ -89,6 +89,15 @@ DEFAULT_FIXTURES: tuple[str, ...] = (
     "testdata/**", "**/__snapshots__/**", "**/*.snap", "**/*.golden",
 )
 
+# The test setup: files that decide which tests run and what counts as a pass. A builder may add
+# one that is not there yet, but may not change one that is already on the base branch: the one
+# who is tested must not set the test. factory.toml can replace this list with gate_inputs = [...].
+# The script that the test command names (init.sh by default) is always part of the test setup.
+DEFAULT_GATE_INPUTS: tuple[str, ...] = (
+    "pytest.ini", "tox.ini", ".coveragerc", "jest.config.*", "vitest.config.*", ".mocharc*",
+    "karma.conf.*", "phpunit.xml", "phpunit.xml.dist", ".rspec",
+)
+
 # Ways a command can point an installer at another registry. Group 1 is the URL.
 REGISTRY_SOURCES: list[re.Pattern[str]] = [
     re.compile(r"--(?:extra-)?index-url(?:\s+|=)(\S+)", re.IGNORECASE),
@@ -134,6 +143,8 @@ class Policy:
     allowed_hosts: tuple[str, ...] | list[str] = DEFAULT_HOSTS
     protected_paths: tuple[str, ...] | list[str] = ()     # extra globs that no agent may write
     fixture_paths: tuple[str, ...] | list[str] = DEFAULT_FIXTURES
+    gate_inputs: tuple[str, ...] | list[str] = DEFAULT_GATE_INPUTS   # globs: the test setup
+    gate_files: tuple[str, ...] | list[str] = ("init.sh",)           # the files the test command names, by exact path
     role: str = ""                                         # "planner", "builder", "inspector" or "" (unknown)
     cwd: str | None = None                                 # the agent's working tree, to look files up
     base_ref: str | None = None                            # the branch the work started from
@@ -219,6 +230,90 @@ def _norm(path: str) -> str:
     return p
 
 
+# Programs that run the file named by their first plain argument, unless one of these options is there.
+RUNS_A_FILE: dict[str, set[str]] = {
+    "python": {"-m", "-c"}, "node": {"-e", "-p", "--eval", "--print", "--test"}, "ruby": {"-e"},
+    "perl": {"-e"}, "php": {"-r"}, "source": set(), ".": set(),
+}
+SETTINGS_OPTIONS = {"--config", "--configuration", "--rcfile"}   # jest, vitest, mocha, phpunit, pylint and others
+SHORT_C_NAMES_SETTINGS = {"pytest", "py.test", "tox", "phpunit"}  # for these, -c names the settings file
+LOOKS_LIKE_A_TEST = re.compile(r"(^|/)(test_[^/]*|[^/]*_test)\.[a-z]+$|\.(test|spec)\.[^/]+$|_spec\.rb$")
+
+
+def _repo_path(word: str, folder: str = "") -> str | None:
+    """A word of a command as a path from the repository root. None when it points somewhere else."""
+    w = re.sub(r"^\$(PWD|\{PWD\})/", "", word.strip("'\""))
+    if not w or w.startswith(("/", "~", "-")) or w.endswith("/") or "$" in w or "`" in w:
+        return None
+    p = os.path.normpath(os.path.join(folder, w)).replace("\\", "/")
+    return None if p == "." or p.startswith("..") else p
+
+
+def command_files(command: str, depth: int = 0) -> tuple[str, ...]:
+    """The files that a test command runs or takes its settings from, as paths from the repository root.
+
+    `./init.sh test` runs init.sh. `bash ci/test.sh`, `python run_tests.py` and `cd web && ./check.sh`
+    run a script. `pytest -c ci/pytest.ini` and `jest --config jest.ci.js` name a settings file.
+    An argument is not a script: `pip install -r requirements.txt && pytest tests/test_app.py`
+    names no file, and neither do `python -m pytest`, `npm test` or `make test`.
+    """
+    out: list[str] = []
+    folders = [""]              # the folder the command is in, one entry for each open bracket
+    seg: list[str] = []
+
+    def end_of_command() -> bool:
+        """Read one simple command. False when it moves to a folder the guard cannot follow."""
+        cmd = _without_redirects(_strip_wrappers(seg))
+        seg.clear()
+        if not cmd:
+            return True
+        head, rest = cmd[0], cmd[1:]
+        name, found = _name(head), []
+        if name == "cd":
+            target = next((w for w in rest if not w.startswith("-")), None)
+            folders[-1] = _repo_path(target, folders[-1]) if target else folders[-1]
+            return folders[-1] is not None
+        if name in SHELLS:
+            if "-c" in rest:
+                if depth < 3 and rest.index("-c") + 1 < len(rest):
+                    found += command_files(rest[rest.index("-c") + 1], depth + 1)
+            else:
+                found.append(_repo_path(next((w for w in rest if not w.startswith("-")), ""), folders[-1]))
+        elif name in RUNS_A_FILE:
+            if not RUNS_A_FILE[name] & set(rest):
+                script = next((w for w in rest if not w.startswith("-") and ("." in w or "/" in w)), "")
+                found.append(_repo_path(script, folders[-1]))
+        elif "/" in head:
+            found.append(_repo_path(head, folders[-1]))
+        short_c = any(_name(w) in SHORT_C_NAMES_SETTINGS for w in cmd)
+        for i, w in enumerate(rest):
+            option, _, value = w.partition("=")
+            if option in SETTINGS_OPTIONS and value:
+                found.append(_repo_path(value, folders[-1]))
+            elif (w in SETTINGS_OPTIONS or (w == "-c" and short_c)) and i + 1 < len(rest):
+                found.append(_repo_path(rest[i + 1], folders[-1]))
+        out.extend(p for p in found if p and p not in out and not LOOKS_LIKE_A_TEST.search(p))
+        return True
+
+    for w in _words(command.replace("`", " ; ").replace("\n", " ; ")):
+        if w not in SEPARATORS:
+            seg.append(w)
+            continue
+        if not end_of_command():
+            return tuple(out)
+        if w == "(":
+            folders.append(folders[-1])
+        elif w == ")" and len(folders) > 1:
+            folders.pop()
+    end_of_command()
+    return tuple(out)
+
+
+def is_test_setup(path: str, gate_inputs=DEFAULT_GATE_INPUTS, gate_files=("init.sh",)) -> bool:
+    """Is this file part of the test setup? `path` is a path from the repository root."""
+    return path in gate_files or _matches(path, [_glob_to_regex(g) for g in gate_inputs])
+
+
 SECRET_NAMES = (".env", ".env.local", ".env.production", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
                 "id_rsa", "id_ed25519", "server.key", "cert.pem", "key.p12")
 
@@ -295,6 +390,11 @@ def check_path(path: str, policy: Policy | None = None) -> Verdict:
             and _exists_at_base(p, policy):
         return _block(f"{path} is existing test data, and it is read-only here. "
                       "Add a new file, or ask a person to change the expected data")
+    # The planner writes the test script with the plan. The inspector is read-only by its own rules.
+    if policy.role not in ("planner", "inspector") and is_test_setup(p, policy.gate_inputs, policy.gate_files) \
+            and _exists_at_base(p, policy):
+        return _block(f"{path} is part of the test setup that the gate runs, and it is read-only here. "
+                      "If it is wrong, say so and stop: a person changes it on the base branch")
     return Verdict(True)
 
 
@@ -477,6 +577,8 @@ def _check_git(words: list[str], policy: Policy, read_only: bool) -> Verdict:
         _, args = _options_and_args(rest)
         if args and args[0] in mains and not any(o in rest for o in ("-b", "-B", "-c", "-C")):
             return _block("leaving the task branch")
+    if sub == "update-index" and any(o in ("--skip-worktree", "--assume-unchanged") for o in rest):
+        return _block("telling git to leave a file's changes out of the commit")
     if sub == "remote" and rest and rest[0] in ("add", "set-url", "rename", "remove", "rm"):
         return _block("change to the git remotes")
     if sub == "config" and any(re.match(r"(remote\.|url\.|credential\.|core\.(hookspath|sshcommand))", a, re.I)

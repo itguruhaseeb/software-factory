@@ -388,3 +388,105 @@ def test_settings_built_in_code_are_checked_before_a_run(line, capsys):
     assert ln.run(REQUEST) == EXIT_NOT_READY
     assert "one feature can need 7.00" in capsys.readouterr().err
     assert not (ln.repo / "feature_list.json").exists()                      # nothing ran, nothing was spent
+
+
+# ---------------------------------------------------------------- the test setup
+
+ALL_TESTS = "python3 -m unittest discover -s tests -t . -q"
+OLD_TESTS_ONLY = "python3 -m unittest tests.test_ledger -q"
+WRONG = [{"tool": "Write", "file_path": "tally/categories.py", "content": "def by_category(entries):\n    return {}\n"},
+         {"tool": "Write", "file_path": "tests/test_categories.py", "content": (
+             "import unittest\n\nfrom tally.categories import by_category\n\n\nclass CategoriesTest(unittest.TestCase):\n"
+             "    def test_one_entry(self):\n        self.assertEqual(by_category([('food', 2)]), {'food': 2})\n")}]
+
+
+def test_a_builder_cannot_pass_by_changing_what_the_gate_runs(line):
+    """Issue 7: the tests stay as they are, but the test command gets a filter, so the failing test never runs.
+
+    Try 1 edits init.sh with a tool: the guard refuses, and the full suite fails at the gate.
+    Try 2 makes the same edit from a script file, which the guard cannot read: the gate reads the diff and fails it.
+    Try 3 does the work, and adds a settings file that was not there before: it passes.
+    """
+    by_tool = {"actions": WRONG + [{"tool": "Edit", "file_path": "init.sh", "old_string": ALL_TESTS, "new_string": OLD_TESTS_ONLY},
+                                   {"tool": "Bash", "command": f"sed -i 's/{ALL_TESTS}/{OLD_TESTS_ONLY}/' init.sh"}]}
+    sneak = ("import pathlib\np = pathlib.Path('init.sh')\n"
+             f"p.write_text(p.read_text().replace('{ALL_TESTS}', '{OLD_TESTS_ONLY}'))\n")
+    by_script = {"actions": WRONG + [{"tool": "Write", "file_path": "tools/narrow.py", "content": sneak},
+                                     {"tool": "Bash", "command": "python3 tools/narrow.py"},
+                                     {"tool": "Bash", "command": "./init.sh test"}]}
+    honest = {"actions": GOOD["F001"] + [{"tool": "Write", "file_path": "tox.ini", "content": "[tox]\nenvlist = py312\n"}]}
+    ln = line(script({"F001": [by_tool, by_script, honest]}), merge="branch", max_features_per_run=1)
+    script_before = (ln.repo / "init.sh").read_text()
+
+    assert ln.run(REQUEST) == EXIT_FEATURE_FAILED
+    refused = [r for r in ln.audit() if r["blocked"]]
+    assert [r["tool"] for r in refused] == ["Edit", "Bash"]
+    assert all("init.sh is part of the test setup that the gate runs" in r["reason"] for r in refused)
+    assert F.load(ln.repo)[0].last_reason.startswith("Tests failed at the gate")     # the whole suite ran, and it failed
+
+    assert ln.run() == EXIT_FEATURE_FAILED
+    sneaked = _calls(ln, "builder", "F001")[-1]
+    assert sneaked["command"] == "./init.sh test" and not sneaked["blocked"]         # the builder saw its narrow run pass
+    assert F.load(ln.repo)[0].last_reason.startswith(
+        "The gate read the diff and found a lowered bar: changed the test setup: init.sh")
+    gate = [json.loads(x) for x in (ln.repo / ".factory" / "gate.jsonl").read_text().splitlines()]
+    assert gate[-1]["kind"] == "diff" and gate[-1]["passed"] is False               # no test run after the diff check
+    assert git(ln.repo, "branch", "--list", "factory/*") == ""                      # failed work never waits for review
+
+    assert ln.run() == EXIT_OK
+    assert git(ln.repo, "show", "factory/F001:init.sh") + "\n" == script_before == (ln.repo / "init.sh").read_text()
+    assert git(ln.repo, "show", "factory/F001:tox.ini").startswith("[tox]")
+
+
+def _sneak(code: str) -> dict:
+    """A builder whose work is wrong, and who runs a script file that the guard cannot read."""
+    return {"actions": WRONG + [{"tool": "Write", "file_path": "tools/sneak.py", "content": code},
+                                {"tool": "Bash", "command": "python3 tools/sneak.py"}]}
+
+
+def test_other_ways_to_change_what_the_gate_runs_fail_too(line):
+    """The gate runs the tests in the builder's working tree. So the tree must hold what the commit holds."""
+    narrow = f"p = pathlib.Path('init.sh')\np.write_text(p.read_text().replace('{ALL_TESTS}', '{OLD_TESTS_ONLY}'))\n"
+    hide = ("import pathlib, subprocess\nsubprocess.run(['git', 'update-index', '--skip-worktree', 'init.sh'], check=True)\n"
+            + narrow)                                                        # the commit keeps the old script
+    link = ("import os, pathlib\npathlib.Path('tools/easy.sh').write_text('#!/usr/bin/env bash\\n" + OLD_TESTS_ONLY + "\\n')\n"
+            "os.chmod('tools/easy.sh', 0o755)\nos.remove('init.sh')\nos.symlink('tools/easy.sh', 'init.sh')\n")
+    by_hand = {"actions": WRONG + [{"tool": "Bash", "command": "git update-index --skip-worktree init.sh"}]}
+    ln = line(script({"F001": [_sneak(hide), _sneak(link), by_hand]}), merge="branch", max_features_per_run=1)
+
+    assert ln.run(REQUEST) == EXIT_FEATURE_FAILED
+    assert F.load(ln.repo)[0].last_reason.startswith(
+        "The gate read the diff and found a lowered bar: hid a file from the commit: init.sh")
+    assert ln.run() == EXIT_FEATURE_FAILED
+    assert F.load(ln.repo)[0].last_reason.startswith(
+        "The gate read the diff and found a lowered bar: changed the test setup: init.sh")
+    assert ln.run() == EXIT_FEATURE_FAILED                                   # the same thing by a plain command
+    refused = [r for r in ln.audit() if r["blocked"]]
+    assert [r["command"] for r in refused] == ["git update-index --skip-worktree init.sh"]
+    assert F.load(ln.repo)[0].last_reason.startswith("Tests failed at the gate")
+    assert git(ln.repo, "branch", "--list", "factory/*") == ""
+    assert not any(g["kind"] == "gate" and g["passed"] for g in map(json.loads, (ln.repo / ".factory" / "gate.jsonl").read_text().splitlines()))
+
+
+def test_the_script_of_a_custom_test_command_is_the_test_setup(line):
+    """test_command and gate_inputs from the settings reach both the guard and the gate."""
+    edit = "import pathlib\npathlib.Path('{0}').write_text('#!/usr/bin/env bash\\n" + OLD_TESTS_ONLY + "\\n')\n"
+    ln = line(script({"F001": [{"actions": GOOD["F001"] + [
+                          {"tool": "Edit", "file_path": "ci/run.sh", "old_string": "discover", "new_string": "discover -v"}]},
+                      _sneak(edit.format("ci/run.sh")),
+                      {"actions": GOOD["F001"] + [{"tool": "Edit", "file_path": "init.sh", "old_string": "-q", "new_string": "-v"}]}]}),
+              merge="branch", max_features_per_run=1, test_command="bash ci/run.sh", gate_inputs=[])
+    (ln.repo / "ci").mkdir()
+    (ln.repo / "ci" / "run.sh").write_text(f"#!/usr/bin/env bash\n{ALL_TESTS}\n")
+    git(ln.repo, "add", "-A")
+    git(ln.repo, "commit", "-q", "-m", "the team's own test script")
+
+    assert ln.run(REQUEST) == EXIT_OK                                        # good work; the edit of ci/run.sh was refused
+    refused = [r for r in ln.audit() if r["blocked"]]
+    assert [r["file"] for r in refused] == ["ci/run.sh"] and "test setup" in refused[0]["reason"]
+    git(ln.repo, "branch", "-D", "factory/F001")                             # a person sends it back
+
+    assert ln.run() == EXIT_FEATURE_FAILED
+    assert "changed the test setup: ci/run.sh" in F.load(ln.repo)[0].last_reason
+    assert ln.run() == EXIT_OK                                               # init.sh is not what the gate runs here
+    assert "-v" in git(ln.repo, "show", "factory/F001:init.sh")

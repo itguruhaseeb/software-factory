@@ -10,7 +10,7 @@ This file is for any AI agent, and any person who drives one, that changes softw
 
 ```bash
 pip install -e ".[test]"
-python -m pytest -q          # 142 tests, about two minutes, no model needed
+python -m pytest -q          # 160 tests, about two minutes, no model needed
 python eval/run.py offline   # must end with: every result matches eval/expected_offline.json
 factory demo --clean         # must end with three features passing
 ```
