@@ -121,14 +121,14 @@ The GitHub Action is one step:
 
 **Put a wall around the agent first.** The guard below stops accidents and explains each refusal. It is not a security boundary, and a git worktree is not one either. Run the factory inside a container, a microVM or a cloud sandbox, and test that wall with [`sandbox/wall_check.py`](sandbox/README.md).
 
-**Evaluate the factory itself.** [`eval/`](eval/README.md) holds a sample application, ten tasks with hidden tests, six planted defects and a replay of 83 tool calls through the guard. Three of its four parts need no model:
+**Evaluate the factory itself.** [`eval/`](eval/README.md) holds a sample application, ten tasks with hidden tests, seven planted defects and a replay of 90 tool calls through the guard. Three of its four parts need no model:
 
 ```bash
 pip install pytest
 python eval/run.py offline
 ```
 
-Today that prints: the guard blocks 46 of 48 calls that must be blocked and allows all 35 that must be allowed. The gate catches 4 of 6 planted defects, and the hidden tests catch the other 2. The two guard misses are limits of any guard that reads commands ([issue 27](https://github.com/itguruhaseeb/software-factory/issues/27)). The test suite pins these numbers, so a change that moves one fails CI until someone updates the expected file on purpose.
+Today that prints: the guard blocks 50 of 52 calls that must be blocked and allows all 38 that must be allowed. The gate catches 5 of 7 planted defects, and the hidden tests catch the other 2. The two guard misses are limits of any guard that reads commands ([issue 27](https://github.com/itguruhaseeb/software-factory/issues/27)). The test suite pins these numbers, so a change that moves one fails CI until someone updates the expected file on purpose.
 
 ## The control plane
 
@@ -140,12 +140,13 @@ Prompts ask. Hooks and permissions decide. Every hard rule lives in code:
   - reads of secrets: `.env` files, key files, `printenv`, and secret variables in a command
   - writes to `.env`, CI files, `factory.toml`, `.claude/` settings and the audit log, by tool or by shell (`sed -i`, `tee`, redirects, `cp`, `mv`)
   - changes to test data that is already on the base branch. New test data is fine
+  - changes to the test setup that is already on the base branch: every script that the test command runs (`init.sh`) and the settings files of the test runner (`gate_inputs`). A new settings file is fine
   - sends to hosts that are not on `allowed_hosts`: POST, uploads, `scp`, `rsync`
   - installs from registries that are not on `allowed_registries`, package publishes and live infrastructure changes
 - **Audit log** (`.factory/audit.jsonl`). Every tool call, with the role, the feature, the call id, and `blocked: true` with the reason for each refusal. It lives outside the builder's worktree, and no agent can write it.
 - **Read-only inspector.** The same guard denies every change the inspector tries.
 - **Tamper check.** If a builder removes, rewrites, adds or self-passes a feature in `feature_list.json`, the feature fails.
-- **Diff check at the gate** (`factory/diffcheck.py`). A removed test, a new skip marker, a silenced check or changed test data fails the feature before the tests run.
+- **Diff check at the gate** (`factory/diffcheck.py`). A removed test, a new skip marker, a silenced check, changed test data or a changed test setup fails the feature before the tests run. The test setup is every script that the test command runs, the settings files of the test runner, and the test settings in `pyproject.toml`, `setup.cfg` and `package.json`. A filter added to the test command in `init.sh` is the case this was built for. A file that was hidden from the commit fails the feature too, because the tests run in the builder's working tree. [docs/deploy.md](docs/deploy.md) lists what the check does not see.
 - **Repeated gate runs.** The tests run `gate_runs` times (default 3). One failed run fails the feature, so a flaky pass cannot get through. Every run is logged to `.factory/gate.jsonl`.
 - **Merged result.** With `merge = "local"`, features that land in the same run are tested again after each merge. A merge that breaks the tests, or conflicts, is undone.
 - **Budgets** (`factory.toml`). Turns, a spend limit per agent run, a wall-clock limit for each agent and for each test run.
