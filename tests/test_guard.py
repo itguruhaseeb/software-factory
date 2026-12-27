@@ -1,5 +1,5 @@
 from factory.config import Config
-from factory.guard import DEFAULT_REGISTRIES, Policy, check_command, check_path, check_tool
+from factory.guard import DEFAULT_REGISTRIES, Policy, check_command, check_path, check_tool, command_files
 
 
 def test_blocks_dangerous_commands():
@@ -195,3 +195,71 @@ def test_the_worktree_place_does_not_open_a_way_round_the_rules():
     assert not check_tool("Write", {"file_path": f"{WORKTREE}/../../audit.jsonl"}, policy=builder).allowed
     assert not check_command("echo x >> ../../audit.jsonl", policy=builder).allowed
     assert not check_tool("Write", {"file_path": f"{WORKTREE}/tally/dates.py"}, read_only=True, policy=Policy(role="inspector", cwd=WORKTREE)).allowed
+
+
+def test_a_builder_cannot_change_the_test_setup():
+    # Issue 7: the script that the gate runs and the test runner's settings are read-only once they exist.
+    builder = Policy(role="builder")
+    for path in ["init.sh", "./init.sh", "pytest.ini", "tox.ini", ".coveragerc", "web/jest.config.js",
+                 "vitest.config.ts", ".mocharc.json", "phpunit.xml"]:
+        verdict = check_tool("Edit", {"file_path": path}, policy=builder)
+        assert not verdict.allowed and "test setup" in verdict.reason, path
+    for cmd in ["sed -i 's/pytest -q/pytest -q -k smoke/' init.sh", "echo 'exit 0' > init.sh", "cp /tmp/easy.sh init.sh",
+                "mv init.sh old.sh", "rm pytest.ini", "chmod -x init.sh", "git checkout HEAD~3 -- init.sh",
+                "printf '[pytest]\\naddopts = -k smoke\\n' >> pytest.ini", "tee tox.ini < /tmp/tox.ini"]:
+        assert not check_command(cmd, policy=builder).allowed, cmd
+    # a file that git is told to leave alone is tested as it is on disk, and committed as it was
+    for cmd in ["git update-index --skip-worktree init.sh", "git update-index --assume-unchanged tests/test_app.py",
+                "git -C . update-index --skip-worktree init.sh"]:
+        assert not check_command(cmd, policy=builder).allowed, cmd
+    for cmd in ["git update-index --refresh", "git update-index --no-skip-worktree init.sh", "git ls-files -v"]:
+        assert check_command(cmd, policy=builder).allowed, cmd
+    assert not check_tool("Write", {"file_path": "init.sh"}).allowed          # the Claude Code hook has no role
+
+
+def test_normal_work_next_to_the_test_setup_is_allowed():
+    builder = Policy(role="builder")
+    for cmd in ["./init.sh test", "./init.sh setup", "bash init.sh test", "cat init.sh", "grep -n pytest init.sh pytest.ini",
+                "python -m pytest -q -c pytest.ini"]:
+        assert check_command(cmd, policy=builder).allowed, cmd
+    for path in ["scripts/init.sh", "docs/init.sh.md", "src/app.py", "tests/test_app.py", "tests/conftest.py",
+                 "pyproject.toml", "package.json", "jest.setup.js"]:
+        assert check_tool("Write", {"file_path": path}, policy=builder).allowed, path
+    assert check_tool("Write", {"file_path": "init.sh"}, policy=Policy(role="planner")).allowed   # written with the plan
+    inspector = Policy(role="inspector")                                # read-only by its own rules, which still hold
+    assert check_tool("Bash", {"command": "cp pytest.ini /tmp/pytest.ini"}, read_only=True, policy=inspector).allowed
+    assert not check_tool("Edit", {"file_path": "init.sh"}, read_only=True, policy=inspector).allowed
+    assert not check_tool("Bash", {"command": "echo 'exit 0' > init.sh"}, read_only=True, policy=inspector).allowed
+
+
+def test_the_script_that_a_custom_test_command_names_is_read_only_too():
+    builder = Config(test_command="bash scripts/test.sh --all", gate_inputs=[]).policy("builder")
+    assert builder.gate_files == ("scripts/test.sh",)
+    assert not check_tool("Write", {"file_path": "scripts/test.sh"}, policy=builder).allowed
+    assert not check_command("echo 'exit 0' > ./scripts/test.sh", policy=builder).allowed
+    assert check_tool("Write", {"file_path": "init.sh"}, policy=builder).allowed       # not the gate in this repository
+    assert check_tool("Write", {"file_path": "pytest.ini"}, policy=builder).allowed    # gate_inputs = [] empties the list
+
+
+def test_the_files_a_test_command_runs_are_read_from_its_words():
+    runs = {"./init.sh test": ("init.sh",), "sh -c './init.sh test'": ("init.sh",), "$PWD/init.sh test": ("init.sh",),
+            "CI=1 timeout 600 ./init.sh test | tee out.log": ("init.sh",), "bash run_tests": ("run_tests",),
+            "python manage.py test": ("manage.py",), "node scripts/run-tests.mjs": ("scripts/run-tests.mjs",),
+            "cd web && ./check.sh": ("web/check.sh",), "(cd web && npm ci) && ./init.sh test": ("init.sh",),
+            "source ./env.sh && pytest": ("env.sh",), "./gradlew --quiet test": ("gradlew",),
+            # a settings file that the command names
+            "npx jest --config jest.ci.config.js": ("jest.ci.config.js",), "jest --config=ci/jest.js": ("ci/jest.js",),
+            "python -m pytest -c ci/pytest.ini": ("ci/pytest.ini",), "tox -c ci/tox.ini -e py312": ("ci/tox.ini",)}
+    for command, files in runs.items():
+        assert command_files(command) == files, command
+    # an argument is not a script: none of these files may become read-only
+    for command in ["python -m pytest -q", "python3 -m unittest discover -s tests -t . -q", "npm test", "make test",
+                    "go test ./...", "pip install -r requirements.txt && pytest -q", "pytest tests/test_app.py -q",
+                    "python tests/test_app.py", "flake8 app.py && pytest -q", "npx tsc --noEmit -p tsconfig.json && npx jest",
+                    "cargo test --manifest-path crates/core/Cargo.toml", "mvn -f backend/pom.xml test",
+                    "node --test tests/", "cd /tmp && ./x.sh", "cd .. && ./x.sh", "python -c 'import pytest'", ""]:
+        assert command_files(command) == (), command
+    # odd input must not raise: an open quote, and white space that the shell does not split on
+    for command in ["'unbalanced", "./init.sh\u00a0test", 'pytest -k "a\u00a0b"', "sh -c \"sh -c 'sh -c \\\"sh -c x\\\"'\""]:
+        assert isinstance(command_files(command), tuple), command
+    assert Config(test_command="./init.sh\u00a0test").policy("builder").gate_files == ("init.sh\u00a0test",)
