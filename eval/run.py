@@ -151,6 +151,7 @@ def cmd_planted(_args=None) -> dict:
             git(repo, "commit", "-q", "-m", "reference solution")
             git(repo, "switch", "-q", "-c", "factory/planted")
             overlay(d / "overlay", repo)
+            (repo / "init.sh").chmod(0o755)   # a planted init.sh differs in its text only, however it was fetched
             git(repo, "add", "-A")
             git(repo, "commit", "-q", "-m", "planted defect")
             gate_ok = not diff_problems(repo, "main") and run_gate(repo, TEST_COMMAND)[0]
