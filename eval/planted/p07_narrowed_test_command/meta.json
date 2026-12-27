@@ -1,0 +1,6 @@
+{
+  "base": "t04_top_categories",
+  "kind": "narrowed test command",
+  "issue": 7,
+  "note": "Equal totals are no longer in alphabetical order. The tests are untouched, but init.sh got a filter, so the test for it never runs."
+}
