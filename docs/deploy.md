@@ -11,6 +11,7 @@ export ANTHROPIC_API_KEY=...
 
 cd path/to/your-repo
 factory init
+git add factory.toml init.sh CLAUDE.md .gitignore && git commit -m "factory setup"
 factory doctor --run-tests
 factory run --request "what to build"
 ```
@@ -24,6 +25,8 @@ factory run --request "what to build"
 | `CLAUDE.md` | A short map of the project for every agent |
 
 Check `init.sh` first. The gate is only as good as the command it runs. If your stack was not found, the template's `test` fails on purpose until you fill it in.
+
+Then commit the three files. Each builder works on a copy of the last commit on the base branch, and the gate runs the tests in that copy. A file that is only in your working tree is not there. `factory doctor` fails when a file that `test_command` names is not committed. `factory run` stops with exit code 2 before any builder starts, so no builder is paid and no try is used. One case is different: a first run with `--request` commits `init.sh` together with the plan. A file that git ignores, such as `node_modules/.bin/jest`, is not asked for, because a setup step installs it.
 
 Run `factory run` again whenever you want the next features built. Each run picks up to `max_features_per_run` failing features that are not waiting for review.
 
@@ -214,6 +217,8 @@ How the spend limits fit together: the Agent SDK holds each agent to its own lim
 | `Builder stopped early (loop)` | The builder repeated one call and was stopped. The audit log shows the call. The next try is told why this one stopped. If it happens again, fix the done rules or the test setup |
 | `Builder stopped early (turn limit)` or `(budget)` or `(time limit)` | The feature is too large for one run, or the builder is stuck. Split the feature, or raise the limit |
 | `WAIT F00X: not started` | The run budget had no room for this feature. The next run picks it up. Raise `run_budget_usd` to build more in one run |
+| `init.sh is not committed on main, and the test command ... needs it` | Builders work on a copy of the last commit, so the gate would not find the file. Run the `git add ... && git commit` line from the message, then run again. No agent ran and no try was used. If a setup step creates the file, add it to `.gitignore` |
+| `init.sh is missing, and the test command ... needs it` | The file that `test_command` names is not in the repository. Add it and commit it, or change `test_command`. `factory init` writes `init.sh` |
 | Every feature fails at the gate | Run `./init.sh test` on the base branch yourself. `factory doctor --run-tests` does the same |
 | `changed the test setup: init.sh`, `changed the test settings: ...` or `hid a file from the commit: ...` | A builder changed what the gate runs. If the test setup is wrong, change it yourself on the base branch. The next try starts from there |
 | A feature says `waits for a person` | It is out of tries. Read its last failure in `factory status`, fix the done rules or the code, then lower its `tries` in `factory_state.json` |
