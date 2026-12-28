@@ -112,7 +112,8 @@ def init(repo: Path, ci: str = "none", claude_hooks: bool = False, force: bool =
     else:
         print("No known stack found. Open init.sh and fill in the setup, test and dev commands.")
     print("Next:")
-    print("  1. Read factory.toml and init.sh, then commit them.")
+    print("  1. Read factory.toml and init.sh, then commit the setup. Builders work on a copy of the last commit:")
+    print(f"       git add {' '.join(rel for rel, _, _ in files)} .gitignore && git commit -m \"factory setup\"")
     print("  2. factory doctor")
     print('  3. factory run --request "what to build"')
     if ci == "github":
