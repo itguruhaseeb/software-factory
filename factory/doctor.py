@@ -11,6 +11,7 @@ from . import features as F
 from . import gitops as G
 from .config import FILE as CONFIG_FILE
 from .config import Config, ConfigError
+from .orchestrator import commit_command, missing_test_setup
 
 OK, WARN, FAIL = "ok", "warn", "FAIL"
 
@@ -70,6 +71,7 @@ def checks(repo: Path, run_tests: bool = False) -> list[tuple[str, str, str]]:
             out.append(_line(FAIL, "init.sh is not executable", "Run: chmod +x init.sh"))
         else:
             out.append(_line(OK, "init.sh is there and executable"))
+    out.extend(commit_lines(repo, cfg))
     if run_tests:
         res = subprocess.run(cfg.test_command, shell=True, cwd=repo, capture_output=True, text=True)
         out.append(_line(OK if res.returncode == 0 else FAIL,
@@ -120,6 +122,33 @@ def checks(repo: Path, run_tests: bool = False) -> list[tuple[str, str, str]]:
                      "running inside a container or a CI runner" if walled else "not inside a container",
                      "The guard is not a security boundary. Run the factory in a container or a sandbox: "
                      "see sandbox/README.md."))
+    return out
+
+
+def commit_lines(repo: Path, cfg: Config) -> list[tuple[str, str, str]]:
+    """Will a builder have what the gate needs? A builder works on a copy of the last commit on the base branch."""
+    out = []
+    missing = missing_test_setup(repo, cfg)
+    for path in missing:
+        if (repo / path).exists():
+            out.append(_line(FAIL, f"{path} is not committed on {cfg.base_branch}, so no builder will have it "
+                                   f"and the gate cannot run `{cfg.test_command}`",
+                             f"Run: {commit_command([path])}. If a setup step creates the file, add it to .gitignore."))
+        elif path != "init.sh" or not cfg.test_command.startswith("./init.sh"):   # that one is reported above
+            out.append(_line(FAIL, f"{path} is missing, and the test command `{cfg.test_command}` needs it",
+                             f"Add the file and commit it, or change test_command in {CONFIG_FILE}."))
+    have = [p for p in cfg.gate_files if G.exists_at(repo, cfg.base_branch, p)]
+    if have and not missing:
+        out.append(_line(OK, f"the test setup is committed on {cfg.base_branch}: {', '.join(have)}"))
+    loose = [name for name in (CONFIG_FILE, "CLAUDE.md")
+             if (repo / name).exists() and not G.exists_at(repo, cfg.base_branch, name)]
+    if loose and G.has_commits(repo):   # with no commit at all, "no commits yet" already says so
+        one = len(loose) == 1
+        why = "Builders, and a fresh clone as in CI, do not have " + ("it" if one else "them")
+        if CONFIG_FILE in loose:
+            why += f". A fresh clone runs with the default settings, not with your {CONFIG_FILE}"
+        out.append(_line(WARN, f"{' and '.join(loose)} {'is' if one else 'are'} not committed on {cfg.base_branch}",
+                         f"Run: {commit_command(loose)}. {why}."))
     return out
 
 

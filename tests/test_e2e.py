@@ -490,3 +490,105 @@ def test_the_script_of_a_custom_test_command_is_the_test_setup(line):
     assert "changed the test setup: ci/run.sh" in F.load(ln.repo)[0].last_reason
     assert ln.run() == EXIT_OK                                               # init.sh is not what the gate runs here
     assert "-v" in git(ln.repo, "show", "factory/F001:init.sh")
+
+
+# ---------------------------------------------------------------- a test setup that is not committed
+
+def _untrack(ln, path="init.sh"):
+    """Leave the file in the working tree, as `factory init` does, but take it off the base branch."""
+    git(ln.repo, "rm", "-q", "--cached", path)
+    git(ln.repo, "commit", "-q", "-m", f"{path} is not committed")
+
+
+def test_a_run_stops_before_any_agent_when_the_test_script_is_not_committed(line, capsys):
+    """Issue 48: `factory init`, no commit, `factory add`, `factory run`.
+
+    A builder works on a copy of the last commit, so init.sh was not there. Each builder was paid,
+    the gate could not start the tests, and the feature used up a try, three times over.
+    """
+    from factory.cli import main
+    ln = line(script({}), merge="branch")
+    _untrack(ln)
+    assert main(["add", "A user can get the total for each category", "--step", "An empty list gives an empty dict",
+                 "--repo", str(ln.repo)]) == 0
+    capsys.readouterr()
+
+    assert ln.run() == EXIT_NOT_READY
+    err = capsys.readouterr().err
+    assert "init.sh is not committed on main, and the test command `./init.sh test` needs it" in err
+    assert 'Run: git add init.sh && git commit -m "factory setup"' in err
+    assert "No builder ran and no feature was charged a try." in err
+    assert not ln.audit() and not _gate_features(ln)                         # no agent ran, and no gate run
+    f1 = F.load(ln.repo)[0]
+    assert f1.tries == 0 and not f1.last_reason                              # no try is used
+    assert git(ln.repo, "status", "--porcelain") == "?? init.sh"            # the run left nothing behind
+    assert git(ln.repo, "branch", "--list", "factory/*") == "" and not (ln.repo / "progress.md").exists()
+
+    git(ln.repo, "add", "init.sh")                                           # do what the message says
+    git(ln.repo, "commit", "-q", "-m", "factory setup")
+    assert ln.run() == EXIT_OK
+    assert _calls(ln, "builder", "F001") and F.load(ln.repo)[0].tries == 1
+    assert git(ln.repo, "branch", "--list", "factory/*", "--format=%(refname:short)") == "factory/F001"
+
+
+def test_the_first_run_commits_the_test_script_with_the_plan(line):
+    """A run that plans first is the exception: the plan commit adds init.sh, so every builder has it."""
+    ln = line(script({}), merge="branch", max_features_per_run=1)
+    _untrack(ln)
+    assert ln.run(REQUEST) == EXIT_OK
+    assert G.exists_at(ln.repo, "main", "init.sh")
+    assert git(ln.repo, "branch", "--list", "factory/*", "--format=%(refname:short)") == "factory/F001"
+
+
+def test_a_planning_run_stops_before_the_planner_when_its_own_test_script_is_not_committed(line, capsys):
+    """The plan commit adds init.sh only. Another script must be on the base branch before the planner is paid."""
+    ln = line(script({}), merge="branch", test_command="bash ci/run.sh")
+    (ln.repo / "ci").mkdir()
+    (ln.repo / "ci" / "run.sh").write_text(f"#!/usr/bin/env bash\n{ALL_TESTS}\n")
+    assert ln.run(REQUEST) == EXIT_NOT_READY
+    err = capsys.readouterr().err
+    assert "ci/run.sh is not committed on main" in err and "No agent ran." in err
+    assert not ln.audit() and not (ln.repo / F.FILE).exists()                # no planner, no plan
+
+    (ln.repo / "ci" / "run.sh").unlink()
+    assert ln.run(REQUEST) == EXIT_NOT_READY
+    assert "ci/run.sh is missing, and the test command `bash ci/run.sh` needs it" in capsys.readouterr().err
+    assert not ln.audit()
+
+
+def test_a_plan_that_leaves_no_test_script_stops_before_the_builders(line, capsys):
+    """The planner is told to write init.sh. When it does not, no builder is paid, and the planner's cost is logged."""
+    s = script({})
+    s["planner"] = {**PLAN, "cost": 3.0}                                     # this plan writes no init.sh
+    ln = line(s, merge="branch")
+    git(ln.repo, "rm", "-q", "init.sh")
+    git(ln.repo, "commit", "-q", "-m", "no test script yet")
+    assert ln.run(REQUEST) == EXIT_NOT_READY
+    err = capsys.readouterr().err
+    assert "init.sh is missing, and the test command `./init.sh test` needs it" in err and "No builder ran" in err
+    assert {r["role"] for r in ln.audit()} == {"planner"}
+    feats = F.load(ln.repo)
+    assert len(feats) == 3 and all(f.tries == 0 for f in feats)              # the plan is kept, and no try is used
+    assert "STOP no builder ran" in ln.progress() and "| plan | planner | 3.00 |" in ln.progress()
+    assert git(ln.repo, "status", "--porcelain") == ""                      # the run log is committed
+
+
+def test_a_file_that_git_ignores_is_left_to_the_setup_step(line):
+    """`./node_modules/.bin/jest` is installed, not committed. Only a file that git would commit is asked for."""
+    from factory.orchestrator import missing_test_setup
+    ln = line(script({}), test_command="./init.sh setup && ./node_modules/.bin/jest --config jest.ci.js && bash out/check.sh")
+    cfg = ln.cfg()
+    assert cfg.gate_files == ("init.sh", "node_modules/.bin/jest", "jest.ci.js", "out/check.sh")
+    assert missing_test_setup(ln.repo, cfg) == ["jest.ci.js", "out/check.sh"]
+    with (ln.repo / ".gitignore").open("a") as f:
+        f.write("out/\n")
+    assert missing_test_setup(ln.repo, cfg) == ["jest.ci.js"]
+    assert missing_test_setup(ln.repo, cfg, planning=True) == ["jest.ci.js"]  # the plan commit adds init.sh, nothing else
+    _untrack(ln)
+    assert missing_test_setup(ln.repo, cfg) == ["init.sh", "jest.ci.js"]
+    assert missing_test_setup(ln.repo, cfg, planning=True) == ["jest.ci.js"]
+
+    git(ln.repo, "update-index", "--add", "--cacheinfo", f"160000,{git(ln.repo, 'rev-parse', 'HEAD')},shared/ci")
+    git(ln.repo, "commit", "-q", "-m", "a submodule")                        # its files are in another repository
+    cfg.test_command = "bash shared/ci/run.sh && bash shared/run.sh"
+    assert missing_test_setup(ln.repo, cfg) == ["shared/run.sh"]

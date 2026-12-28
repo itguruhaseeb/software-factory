@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -34,6 +35,9 @@ VERDICT_SCHEMA = {
     },
     "required": ["verdict", "reasons"],
 }
+
+PLAN_FILES = (F.FILE, "progress.md", "init.sh")   # what the plan commit adds to the base branch
+
 
 class PlanError(Exception):
     """The planner did not leave a plan the factory can use."""
@@ -208,7 +212,7 @@ async def intake_and_plan(repo: Path, request: str, cfg: Config, budget: RunBudg
     if (repo / "init.sh").exists():
         (repo / "init.sh").chmod(0o755)
     log_progress(repo, f"PLAN wrote {len(feats)} features, all failing.")
-    for name in (F.FILE, "progress.md", "init.sh"):  # one by one: a missing file must not stop the others
+    for name in PLAN_FILES:  # one by one: a missing file must not stop the others
         if (repo / name).exists():
             G.git(repo, "add", name, check=False)
     G.git(repo, "-c", "user.name=software-factory", "-c", "user.email=factory@localhost",
@@ -371,6 +375,45 @@ def not_ready(repo: Path, cfg: Config) -> list[str]:
     return problems
 
 
+def missing_test_setup(repo: Path, cfg: Config, planning: bool = False) -> list[str]:
+    """The files the test command names that no builder will have.
+
+    A builder works on a copy of the last commit on the base branch, and the gate
+    runs the tests there. A script that is only in your working tree is not in
+    that copy. The builder would be paid, the gate could not start the tests, and
+    the feature would use up a try. With `planning`, the files that the plan
+    commit adds are left out.
+    """
+    missing = G.not_committed(repo, cfg.base_branch, cfg.gate_files)
+    return [p for p in missing if not (planning and p in PLAN_FILES)]
+
+
+def commit_command(paths: list[str]) -> str:
+    return f"git add {' '.join(shlex.quote(p) for p in paths)} && git commit -m \"factory setup\""
+
+
+def setup_problem(repo: Path, missing: list[str], cfg: Config) -> str:
+    """What is wrong with a test setup that no builder will have, why it matters, and the fix."""
+    gone = [p for p in missing if not (repo / p).exists()]
+    there = [p for p in missing if p not in gone]
+    parts = []
+    if there:
+        one = len(there) == 1
+        parts.append(
+            f"{', '.join(there)} {'is' if one else 'are'} not committed on {cfg.base_branch}, and the test command "
+            f"`{cfg.test_command}` needs {'it' if one else 'them'}. Builders work on a copy of the last commit, "
+            "so the gate could not run the tests and every feature would use up a try.\n"
+            f"Run: {commit_command(there)}\n"
+            "If a setup step creates the file, add it to .gitignore instead.")
+    if gone:
+        one = len(gone) == 1
+        parts.append(
+            f"{', '.join(gone)} {'is' if one else 'are'} missing, and the test command `{cfg.test_command}` needs "
+            f"{'it' if one else 'them'}. Add the file and commit it, or change test_command in factory.toml."
+            + (" `factory init` writes init.sh." if "init.sh" in gone else ""))
+    return "\n".join(parts)
+
+
 def write_summary(repo: Path, cfg: Config, outcomes: list[Outcome], total: float, started: float) -> dict:
     """A machine-readable record of the run, for dashboards and chat hooks."""
     summary = {
@@ -427,6 +470,11 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
             print(f"error: {p}", file=sys.stderr)
         return EXIT_NOT_READY
     G.ignore_factory_dir(repo)
+    if request and not (repo / F.FILE).exists():   # this run plans first: check before the planner is paid
+        missing = missing_test_setup(repo, cfg, planning=True)
+        if missing:
+            print(f"error: {setup_problem(repo, missing, cfg)}\nNo agent ran.", file=sys.stderr)
+            return EXIT_NOT_READY
     budget = RunBudget(cfg.run_budget_usd)
     plan_run: RunResult | None = None
 
@@ -455,6 +503,17 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
     if not todo:
         print("Nothing to build: every feature passes, waits for review, or is out of tries.")
         return EXIT_OK
+    missing = missing_test_setup(repo, cfg)
+    if missing:   # stop before a builder is paid for work that the gate cannot test
+        print(f"error: {setup_problem(repo, missing, cfg)}\nNo builder ran and no feature was charged a try.",
+              file=sys.stderr)
+        if plan_run:   # the plan is committed and the planner was paid: keep its cost in the run log
+            log_progress(repo, f"STOP no builder ran: the test setup is not on {cfg.base_branch} ({', '.join(missing)}).")
+            write_cost_report(repo, [("plan", plan_run, True)])
+            G.git(repo, "add", "progress.md", check=False)
+            G.git(repo, "-c", "user.name=software-factory", "-c", "user.email=factory@localhost",
+                  "commit", "-m", "factory: run log", check=False)
+        return EXIT_NOT_READY
 
     sem = asyncio.Semaphore(cfg.parallel_builders)
     merge_lock = asyncio.Lock()

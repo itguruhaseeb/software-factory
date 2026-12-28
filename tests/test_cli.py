@@ -75,6 +75,36 @@ def test_doctor_finds_what_is_wrong(tmp_path, capsys, monkeypatch):
     assert "Ready." in capsys.readouterr().out
 
 
+def test_doctor_fails_when_the_test_setup_is_not_committed(tmp_path, capsys, monkeypatch):
+    """Issue 48: after `factory init` with nothing committed, doctor said Ready. No builder would have had init.sh."""
+    monkeypatch.setenv("FACTORY_AGENT", "scripted")
+    monkeypatch.setenv("FACTORY_AGENT_SCRIPT", str(ROOT / "factory" / "demo_project" / "script.json"))
+    repo = new_repo(tmp_path / "app")
+    (repo / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "the app")
+    assert main(["init", "--repo", str(repo)]) == 0
+    setup = 'git add factory.toml init.sh CLAUDE.md .gitignore && git commit -m "factory setup"'
+    assert setup in capsys.readouterr().out                                        # init gives the exact command
+
+    assert main(["doctor", "--repo", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert "[ FAIL ] init.sh is not committed on main, so no builder will have it" in out
+    assert 'Run: git add init.sh && git commit -m "factory setup"' in out
+    assert "[ warn ] factory.toml and CLAUDE.md are not committed on main" in out
+    assert "1 problem(s) to fix before a run" in out
+
+    git(repo, "add", "factory.toml", "init.sh", "CLAUDE.md", ".gitignore")
+    git(repo, "commit", "-q", "-m", "factory setup")
+    assert main(["doctor", "--repo", str(repo)]) == 0
+    out = capsys.readouterr().out
+    assert "[  ok  ] the test setup is committed on main: init.sh" in out and "not committed" not in out
+
+    (repo / "factory.toml").write_text('[factory]\ntest_command = "bash ci/test.sh"\n')
+    assert main(["doctor", "--repo", str(repo)]) == 1                              # a script that is not there at all
+    assert "[ FAIL ] ci/test.sh is missing, and the test command `bash ci/test.sh` needs it" in capsys.readouterr().out
+
+
 def test_add_status_pr_body_and_report(line, capsys):
     ln = line(merge="branch", max_features_per_run=1)
     repo = str(ln.repo)

@@ -89,6 +89,35 @@ def exists_at(repo: Path, ref: str, path: str) -> bool:
     return subprocess.run(["git", "cat-file", "-e", f"{ref}:{path}"], cwd=repo, capture_output=True).returncode == 0
 
 
+def is_ignored(repo: Path, path: str) -> bool:
+    """Does git pass over this path? True for a match in .gitignore, and for a folder in LOCAL_IGNORES."""
+    if any(f"{part}/" in LOCAL_IGNORES for part in path.split("/")[:-1]):
+        return True
+    return subprocess.run(["git", "check-ignore", "-q", "--", path], cwd=repo, capture_output=True).returncode == 0
+
+
+def in_submodule(repo: Path, ref: str, path: str) -> bool:
+    """Is this path inside a submodule of `ref`? Its files are in another repository, so `ref` cannot show them."""
+    parts = path.split("/")
+    for n in range(1, len(parts)):
+        kind = subprocess.run(["git", "cat-file", "-t", f"{ref}:{'/'.join(parts[:n])}"],
+                              cwd=repo, capture_output=True, text=True)
+        if kind.returncode == 0 and kind.stdout.strip() == "commit":
+            return True
+    return False
+
+
+def not_committed(repo: Path, ref: str, paths) -> list[str]:
+    """The paths that a new worktree of `ref` will not have, and that a commit would put there.
+
+    A file that git ignores is left out. It is not meant to be committed: a setup
+    step installs it, as with node_modules/.bin/jest. A file inside a submodule
+    is left out too, because this repository cannot say whether it is there.
+    """
+    return [p for p in paths
+            if not exists_at(repo, ref, p) and not is_ignored(repo, p) and not in_submodule(repo, ref, p)]
+
+
 def restore_owned(wt: Path, base: str, paths: list[str]) -> None:
     """Put the factory's own files back as they are on the base branch.
 
