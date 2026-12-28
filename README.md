@@ -70,17 +70,18 @@ export ANTHROPIC_API_KEY=...
 
 cd path/to/your-repo
 factory init            # writes factory.toml, init.sh and CLAUDE.md; finds your stack and your base branch
+git add factory.toml init.sh CLAUDE.md .gitignore && git commit -m "factory setup"
 factory doctor          # checks the machine and the repository, and says how to fix what is missing
 factory run --request "A todo app where a user can add, complete and filter tasks"
 factory status
 ```
 
-The first run writes the plan. Every run after that picks the next failing features, builds them in parallel worktrees, runs the gate and the inspector, and leaves a `factory/<feature-id>` branch for each feature that passes. A person or CI merges it.
+Commit the setup before the first run. Builders work on a copy of the last commit, so a file that is not committed is not there for them. The first run writes the plan. Every run after that picks the next failing features, builds them in parallel worktrees, runs the gate and the inspector, and leaves a `factory/<feature-id>` branch for each feature that passes. A person or CI merges it.
 
 | Command | What it does |
 | --- | --- |
 | `factory init [--ci github] [--claude-hooks]` | Set up a repository. Never overwrites your files without `--force` |
-| `factory doctor [--run-tests]` | Check that a run can start, before it spends money |
+| `factory doctor [--run-tests]` | Check that a run can start, before it spends money. Fails when the script the gate runs is not committed |
 | `factory run [--request "..."] [--request-file PRD.md]` | Plan (first time), then build, inspect and gate |
 | `factory add "..." --step "..."` | Add one feature with its done rules by hand |
 | `factory status [--json]` | Passing, in review, queued, or waiting for a person |
