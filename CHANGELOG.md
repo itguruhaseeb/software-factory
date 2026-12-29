@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- The README, the deploy guide and the workflow template point at the release tag `v0.3.2`.
+
 ### Fixed
 
 - **A builder that repeated one call was not stopped.** It ran until it reached its turn limit or its spend limit. With three builders at the same time, three loops ran side by side. The new loop check sees every tool call an agent asks for. The same call, or the same cycle of up to four calls, `loop_limit` times in a row (default 3) is refused, and the agent is told why. A second loop in the same run stops the agent. In a test with scripted agents, three builders that each repeat one call 40 times made 120 calls before the fix and make 12 now. The script prices a full builder run at 5.00 USD, so the run total falls from 15.00 to 1.50. No model ran in this test. A call that the guard refuses counts too, so an agent that asks for a blocked command again and again is stopped as well.
