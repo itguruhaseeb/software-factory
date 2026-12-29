@@ -12,6 +12,7 @@ from urllib.parse import parse_qs
 from .. import __version__
 from .. import features as F
 from .harness import report
+from .intake import Settings, Slack, token_ok
 from .jobs import Runner, Workspaces
 from .store import Store
 
@@ -75,10 +76,13 @@ def page(title: str, body: str) -> bytes:
 
 
 class App:
-    def __init__(self, data: Path, source: Path | None = None):
+    def __init__(self, data: Path, source: Path | None = None, settings: Settings | None = None, slack_post=None,
+                 slack_post_url=None, background: bool = True):
         self.store = Store(data / "factory.db")
         self.spaces = Workspaces(data / "workspaces", source)
         self.runner = Runner(self.store, self.spaces)
+        self.settings = settings or Settings()
+        self.slack = Slack(self, self.settings, post=slack_post, post_url=slack_post_url, background=background)
 
     # ---------------------------------------------------------------- pages
 
@@ -153,26 +157,38 @@ style="max-width:320px"><button name=decision value=approve>Approve and build</b
 
     # ---------------------------------------------------------------- actions
 
-    def new_request(self, form: dict) -> int:
-        title, body = form.get("title", "").strip()[:200], form.get("body", "").strip()[:20000]
+    def add_request(self, title: str, body: str, source: str, requester: str = "", reply_to: str = "") -> int:
+        title, body = title.strip()[:200], body.strip()[:20000]
         if not title or not body:
             raise ValueError("A request needs a title and a description.")
-        rid = self.store.create(title, body, "web", form.get("requester", "").strip()[:100])
+        rid = self.store.create(title, body, source[:30] or "web", requester.strip()[:100], reply_to)
+        self.store.event(rid, "step", f"Request came in from {source}" + (f", sent by {requester}." if requester else "."))
         self.runner.submit_plan(rid)
         return rid
 
-    def decide(self, rid: int, form: dict) -> None:
-        who = form.get("who", "").strip()[:100] or "someone"
-        note = form.get("note", "").strip()[:500]
-        if form.get("decision") == "approve":
-            if self.store.claim(rid, "plan_ready", "approved"):
-                self.store.set(rid, decided_by=who)
-                self.store.event(rid, "step", f"{who} approved the plan." + (f" Note: {note}" if note else ""))
-                self.runner.submit_build(rid)
-        elif form.get("decision") == "reject":
+    def new_request(self, form: dict) -> int:
+        return self.add_request(form.get("title", ""), form.get("body", ""), "web", form.get("requester", ""))
+
+    def apply_decision(self, rid: int, decision: str, who: str, note: str = "") -> bool:
+        """Approve or reject a plan that waits. True if this call made the decision."""
+        who, note = who.strip()[:100] or "someone", note.strip()[:500]
+        if decision == "approve" and self.store.claim(rid, "plan_ready", "approved"):
+            self.store.set(rid, decided_by=who)
+            self.store.event(rid, "step", f"{who} approved the plan." + (f" Note: {note}" if note else ""))
+            self.runner.submit_build(rid)
+            return True
+        if decision == "reject":
+            r = self.store.get(rid)
+            if r and r["status"] == "plan_ready":
+                self.store._do("UPDATE requests SET decided_by = ?, note = ? WHERE id = ? AND status = 'plan_ready'",
+                               (who, note or "Rejected at plan review.", rid))
             if self.store.claim(rid, "plan_ready", "rejected"):
-                self.store.set(rid, decided_by=who, note=note or "Rejected at plan review.")
                 self.store.event(rid, "step", f"{who} rejected the plan." + (f" Note: {note}" if note else ""))
+                return True
+        return False
+
+    def decide(self, rid: int, form: dict) -> None:
+        self.apply_decision(rid, form.get("decision", ""), form.get("who", ""), form.get("note", ""))
 
     def api(self, rid: int, after: int) -> dict | None:
         r = self.store.get(rid)
@@ -212,9 +228,16 @@ def handler(app: App):
             self.send_header("Location", to)
             self.end_headers()
 
-        def _form(self) -> dict:
+        def _raw(self) -> bytes:
             n = min(int(self.headers.get("Content-Length") or 0), 100_000)
-            return {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
+            return self.rfile.read(n)
+
+        def _form(self, raw: bytes | None = None) -> dict:
+            raw = self._raw() if raw is None else raw
+            return {k: v[0] for k, v in parse_qs(raw.decode("utf-8", "replace")).items()}
+
+        def _json(self, code: int, data: dict) -> None:
+            self._send(code, json.dumps(data).encode(), "application/json")
 
         def do_GET(self) -> None:
             path, _, query = self.path.partition("?")
@@ -237,6 +260,41 @@ def handler(app: App):
 
         def do_POST(self) -> None:
             path = self.path.partition("?")[0]
+            if path == "/api/requests":
+                if not app.settings.api_token:
+                    return self._json(404, {"error": "the JSON intake is off; set FACTORY_API_TOKEN"})
+                raw = self._raw()
+                if not token_ok(app.settings.api_token, self.headers.get("Authorization", "")):
+                    return self._json(401, {"error": "a valid bearer token is required"})
+                try:
+                    data = json.loads(raw or b"{}")
+                    rid = app.add_request(str(data.get("title", "")), str(data.get("body", "")),
+                                          str(data.get("source") or "api"), str(data.get("requester", "")))
+                except (ValueError, AttributeError) as err:
+                    return self._json(400, {"error": str(err)})
+                return self._json(201, {"id": rid, "status": "new", "url": f"{app.settings.base_url}/requests/{rid}"})
+            if path.startswith("/integrations/slack/"):
+                if not app.slack.enabled:
+                    return self._json(404, {"error": "Slack is off; set SLACK_SIGNING_SECRET"})
+                raw = self._raw()
+                if not app.slack.verify(self.headers, raw):
+                    return self._json(401, {"error": "bad Slack signature"})
+                form = self._form(raw)
+                if path == "/integrations/slack/commands":
+                    try:
+                        return self._json(200, app.slack.command(form))
+                    except ValueError as err:
+                        return self._json(200, {"response_type": "ephemeral", "text": str(err)})
+                if path == "/integrations/slack/actions":
+                    try:
+                        payload = json.loads(form.get("payload", "{}"))
+                    except ValueError:
+                        return self._json(400, {"error": "bad payload"})
+                    result = app.slack.action(payload)
+                    if result:
+                        app.slack.respond(payload, result)
+                    return self._send(200, b"", "text/plain")
+                return self._json(404, {"error": "no such Slack endpoint"})
             if path == "/requests":
                 try:
                     rid = app.new_request(self._form())
@@ -253,11 +311,17 @@ def handler(app: App):
 
 
 def serve(data: Path, source: Path | None, host: str = "127.0.0.1", port: int = 8420) -> int:
-    app = App(data, source)
+    settings = Settings.from_env()
+    app = App(data, source, settings)
     app.runner.start()
     httpd = ThreadingHTTPServer((host, port), handler(app))
     mode = "demo mode (scripted agents, sample project)" if source is None else f"project {source}"
     print(f"Software Factory is running at http://{host}:{port}  ({mode}). Data: {data}", flush=True)
+    on = [name for name, flag in (("Slack", app.slack.enabled), ("JSON API", bool(settings.api_token))) if flag]
+    print("Intake: browser" + "".join(f", {n}" for n in on) + ". See docs/integrations.md to add more.", flush=True)
+    if app.slack.enabled and not settings.slack_bot_token:
+        print("SLACK_BOT_TOKEN is not set: requests come in from Slack, but plans and results are not posted back.",
+              flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

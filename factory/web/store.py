@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS requests (
     workspace TEXT NOT NULL DEFAULT '',
     decided_by TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
+    reply_to TEXT NOT NULL DEFAULT '',
     created REAL NOT NULL,
     updated REAL NOT NULL
 );
@@ -40,8 +41,13 @@ class Store:
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
+        self.listeners: list = []   # called as listener(request_id, status) after every status change
         with self._lock:
             self._db.executescript(SCHEMA)
+            cols = {r[1] for r in self._db.execute("PRAGMA table_info(requests)")}
+            if "reply_to" not in cols:   # a database made by version 1 of the web app
+                self._db.execute("ALTER TABLE requests ADD COLUMN reply_to TEXT NOT NULL DEFAULT ''")
+                self._db.commit()
 
     def _do(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -49,10 +55,10 @@ class Store:
             self._db.commit()
             return cur
 
-    def create(self, title: str, body: str, source: str = "web", requester: str = "") -> int:
+    def create(self, title: str, body: str, source: str = "web", requester: str = "", reply_to: str = "") -> int:
         now = time.time()
-        cur = self._do("INSERT INTO requests (title, body, source, requester, status, created, updated) "
-                       "VALUES (?, ?, ?, ?, 'new', ?, ?)", (title, body, source, requester, now, now))
+        cur = self._do("INSERT INTO requests (title, body, source, requester, status, reply_to, created, updated) "
+                       "VALUES (?, ?, ?, ?, 'new', ?, ?, ?)", (title, body, source, requester, reply_to, now, now))
         rid = int(cur.lastrowid)
         self.event(rid, "status", "new")
         return rid
@@ -71,6 +77,7 @@ class Store:
         self._do(f"UPDATE requests SET {cols}, updated = ? WHERE id = ?", (*fields.values(), time.time(), rid))
         if "status" in fields:
             self.event(rid, "status", fields["status"])
+            self._tell(rid, fields["status"])
 
     def claim(self, rid: int, before: str, after: str) -> bool:
         """Move a request from one status to the next, only if it is still in the first. True if it moved."""
@@ -78,7 +85,15 @@ class Store:
                        (after, time.time(), rid, before))
         if cur.rowcount:
             self.event(rid, "status", after)
+            self._tell(rid, after)
         return bool(cur.rowcount)
+
+    def _tell(self, rid: int, status: str) -> None:
+        for listener in list(self.listeners):
+            try:
+                listener(rid, status)
+            except Exception as e:   # a broken chat hook must not stop a build
+                self.event(rid, "error", f"Notice failed: {type(e).__name__}: {e}")
 
     def event(self, rid: int, kind: str, text: str) -> None:
         self._do("INSERT INTO events (request_id, t, kind, text) VALUES (?, ?, ?, ?)", (rid, time.time(), kind, text))
