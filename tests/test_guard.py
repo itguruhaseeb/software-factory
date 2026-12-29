@@ -75,7 +75,8 @@ def test_registry_allow_list_from_config(tmp_path):
 def test_blocks_commands_written_another_way():
     # Issue 22: the same dangerous command in another spelling.
     for cmd in ["git -C . push origin main", "git -c core.x=y push origin HEAD:main",
-                "git push origin HEAD:refs/heads/main", "git push origin +HEAD:factory/F-1",
+                "git push origin HEAD:refs/heads/main", "git push origin HEAD:heads/main",
+                "git push origin heads/main", "git push origin +HEAD:factory/F-1",
                 "git push -uf origin factory/F-1", "git push --force-with-lease origin x",
                 "git push origin :main", "git push origin --delete master", "cd repo && git push origin main",
                 "rm -r -f /", "rm -fr ~", "rm --recursive --force /", "rm -R $HOME",
@@ -89,7 +90,7 @@ def test_blocks_commands_written_another_way():
 
 
 def test_allows_task_branches_that_mention_main():
-    for cmd in ["git push origin factory/main-menu", "git push -u origin factory/F-1", "git push origin HEAD",
+    for cmd in ["git push origin factory/main-menu", "git push origin factory/heads-up", "git push -u origin factory/F-1", "git push origin HEAD",
                 "git push", "git log main..HEAD", "git diff origin/main", "rm -rf ./build", "rm -r tmp/cache",
                 "rm -rf /tmp/build-x", "rm -rf build/*", "echo 'git push origin main' > notes.txt",
                 "git commit -m \"docs: say why git push origin main is blocked\"", "grep -rn \"rm -rf\" scripts/",

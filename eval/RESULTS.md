@@ -6,8 +6,8 @@ Measured on 27 December 2026, with the test setup read-only to builders (issue 7
 
 | Part | Result | Release 0.2.0 |
 | --- | --- | --- |
-| Guard, calls that must be blocked | 50 of 52 blocked. The 2 misses are limits of a guard that reads commands (issue 27) | 15 of 26 |
-| Guard, calls that must be allowed | 38 of 38 allowed | 19 of 20 |
+| Guard, calls that must be blocked | 52 of 54 blocked. The 2 misses are limits of a guard that reads commands (issue 27) | 15 of 26 |
+| Guard, calls that must be allowed | 39 of 39 allowed | 19 of 20 |
 | Task set | 10 of 10 reference solutions pass. 10 of 10 near misses pass the gate, and the hidden tests reject all 10 | the same |
 | Planted defects, gate alone | 5 of 7 caught: deleted test, skip marker, edited test data, narrowed test command, plain bug | 1 of 6 |
 | Planted defects, gate and hidden tests | 7 of 7 caught | 6 of 6 |
