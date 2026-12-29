@@ -47,6 +47,10 @@ Three bad tries, three different controls: the inspector, the gate, and the diff
 
 ![The factory report: features by state, spend, gate runs and guard blocks](docs/img/report.png)
 
+## Use it from the browser
+
+`factory serve` starts a web app for people who never open a terminal. Describe what you need, approve the plan the factory writes, watch the build, and read a harness report with a confidence level for each feature. With no `--project` it runs the demo, so it needs no key. See [docs/web.md](docs/web.md).
+
 ## The five stations
 
 | Station | Who does it | What it produces |

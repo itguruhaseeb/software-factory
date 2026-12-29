@@ -172,6 +172,13 @@ def main(argv: list[str] | None = None) -> int:
     pb.add_argument("feature", help="a feature id, or the name of its factory/<id> branch")
     pb.add_argument("--repo", default=".")
 
+    sv = sub.add_parser("serve", help="start the web app: request intake, plan approval, run monitor, harness report")
+    sv.add_argument("--project", help="a git repository to build in; each request gets its own copy. "
+                                      "Leave out for demo mode: scripted agents on a sample project, no key, no cost")
+    sv.add_argument("--data", default=".factory-web", help="where the app keeps its database and workspaces")
+    sv.add_argument("--host", default="127.0.0.1", help="address to listen on (default: this machine only)")
+    sv.add_argument("--port", type=int, default=8420)
+
     rp = sub.add_parser("report", help="write a one-page HTML report: features, runs, spend and guard blocks")
     rp.add_argument("--repo", default=".")
     rp.add_argument("--out", help="output file (default: .factory/report.html)")
@@ -197,6 +204,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"project: {repo}\nscript: {package_dir() / 'script.json'}\nrequest: {REQUEST}")
                 return 0
             return demo(Path(a.dir) if a.dir else None, clean=a.clean)
+        if a.cmd == "serve":
+            from .web.server import serve
+            source = Path(a.project).resolve() if a.project else None
+            return serve(Path(a.data).resolve(), source, a.host, a.port)
         if a.cmd == "pr-body":
             return cmd_pr_body(a)
         if a.cmd == "report":

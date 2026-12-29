@@ -38,7 +38,7 @@ test = ["pytest>=8"]
 factory = "factory.cli:main"
 
 [tool.setuptools]
-packages = ["factory", "factory.prompts", "factory.templates", "factory.demo_project"]
+packages = ["factory", "factory.prompts", "factory.templates", "factory.demo_project", "factory.web"]
 
 [tool.setuptools.dynamic]
 version = { attr = "factory.__version__" }
