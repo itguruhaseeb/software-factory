@@ -2,7 +2,7 @@
 
 The web app puts the factory in front of people who never open a terminal. Someone describes what they need, the factory writes a plan, a person approves it, and agents build and test it. Everyone watches the run in the browser.
 
-It is phase 1 of the plan to make the factory a self-hosted product. Chat and ticket intake come next.
+It is phase 1 of the plan to make the factory a self-hosted product. To send requests from Slack, a ticket system or meeting notes, see [integrations](integrations.md).
 
 ## Start it
 
@@ -25,7 +25,7 @@ The app listens on this machine only. Use `--host 0.0.0.0` only behind your own 
 
 ## What happens to a request
 
-1. **Intake.** A title and a description in plain words.
+1. **Intake.** A title and a description in plain words, from the browser, [Slack or the JSON API](integrations.md).
 2. **Plan.** The planner turns it into features, each with done rules a tester can check.
 3. **Review.** A person approves the plan or rejects it, with a note. Nothing is built before approval.
 4. **Build.** Builders work in parallel under the guard. The gate runs the tests and a read-only inspector checks the done rules.
@@ -52,6 +52,6 @@ Not in phase 1 yet: screenshots of the running app and generated user docs.
 
 ## Limits of phase 1
 
-- No accounts or roles. Anyone who can reach the page can approve.
+- No accounts or roles. Anyone who can reach the page can approve. In Slack, `SLACK_APPROVERS` limits who can.
 - Jobs run one at a time.
 - A project that already has a `feature_list.json` cannot take new requests yet.

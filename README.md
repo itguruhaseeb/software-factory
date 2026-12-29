@@ -51,6 +51,8 @@ Three bad tries, three different controls: the inspector, the gate, and the diff
 
 `factory serve` starts a web app for people who never open a terminal. Describe what you need, approve the plan the factory writes, watch the build, and read a harness report with a confidence level for each feature. With no `--project` it runs the demo, so it needs no key. See [docs/web.md](docs/web.md).
 
+Requests can also come from Slack (`/factory` in a channel, with Approve and Reject buttons on the plan) or from any ticket system or meeting-notes tool through a JSON endpoint. See [docs/integrations.md](docs/integrations.md).
+
 ## The five stations
 
 | Station | Who does it | What it produces |
