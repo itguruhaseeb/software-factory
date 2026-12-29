@@ -1,0 +1,267 @@
+"""The web server: plain HTML pages over the store and the job runner. Standard library only."""
+from __future__ import annotations
+
+import html
+import json
+import re
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs
+
+from .. import __version__
+from .. import features as F
+from .harness import report
+from .jobs import Runner, Workspaces
+from .store import Store
+
+LABELS = {
+    "new": "New", "planning": "Planning", "plan_ready": "Plan ready for review", "approved": "Approved",
+    "building": "Building", "done": "Done", "needs_attention": "Needs a person", "rejected": "Rejected",
+    "failed": "Failed",
+}
+TONE = {"done": "good", "plan_ready": "ask", "needs_attention": "warn", "failed": "bad", "rejected": "muted"}
+
+CSS = """
+:root{--ink:#1a1a1a;--ink2:#5f5f5f;--line:#e5e5e5;--plane:#f7f7f5;--card:#fff;--good:#1d7a46;--warn:#a15c00;
+--bad:#b42318;--ask:#2453c7}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink);
+background:var(--plane)}header{background:var(--card);border-bottom:1px solid var(--line);padding:14px 28px;
+display:flex;gap:16px;align-items:baseline}header a{color:inherit;text-decoration:none;font-weight:600}
+header span{color:var(--ink2);font-size:13px}main{max-width:980px;margin:24px auto;padding:0 20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 20px;margin-bottom:16px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:0 0 10px}p.sub{color:var(--ink2);margin:0 0 12px}
+label{display:block;font-weight:600;margin:10px 0 4px}input,textarea{width:100%;padding:9px 10px;border:1px solid
+var(--line);border-radius:8px;font:inherit}textarea{min-height:120px}button{font:inherit;font-weight:600;
+padding:9px 16px;border-radius:8px;border:1px solid var(--ink);background:var(--ink);color:#fff;cursor:pointer}
+button.ghost{background:#fff;color:var(--ink)}table{width:100%;border-collapse:collapse}td,th{text-align:left;
+padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:12px;color:var(--ink2);
+text-transform:uppercase;letter-spacing:.04em}.chip{display:inline-block;padding:2px 9px;border-radius:99px;
+font-size:12px;font-weight:600;background:#eee}.good{background:#e3f4ea;color:var(--good)}.warn{background:#fdf0dc;
+color:var(--warn)}.bad{background:#fde7e5;color:var(--bad)}.ask{background:#e4ebfb;color:var(--ask)}
+.muted{color:var(--ink2)}.log{font:12px/1.5 ui-monospace,Menlo,monospace;background:#111;color:#ddd;
+border-radius:8px;padding:12px;max-height:340px;overflow:auto;white-space:pre-wrap}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.score{font-size:26px;font-weight:700}
+ul.sig{margin:6px 0 0;padding-left:18px}ul.sig li{margin:2px 0}.ok{color:var(--good)}.no{color:var(--bad)}
+a{color:var(--ask)}
+"""
+
+POLL = """
+<script>
+(function(){var id=%d,last=%d,status=%s;
+function tick(){fetch('/api/requests/'+id+'?after='+last).then(function(r){return r.json()}).then(function(d){
+ var log=document.getElementById('log');d.events.forEach(function(e){last=e.id;var line=document.createElement('div');
+ line.textContent=new Date(e.t*1000).toLocaleTimeString()+'  '+e.text;log.appendChild(line)});
+ if(d.events.length){log.scrollTop=log.scrollHeight}
+ if(d.request.status!==status){location.reload()}}).catch(function(){})}
+setInterval(tick,2000)})();
+</script>
+"""
+
+
+def e(text) -> str:
+    return html.escape(str(text if text is not None else ""))
+
+
+def chip(status: str) -> str:
+    return f'<span class="chip {TONE.get(status, "")}">{e(LABELS.get(status, status))}</span>'
+
+
+def page(title: str, body: str) -> bytes:
+    return (f"<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport "
+            f"content='width=device-width,initial-scale=1'><title>{e(title)} · Software Factory</title>"
+            f"<style>{CSS}</style></head><body><header><a href='/'>Software Factory</a>"
+            f"<span>self-hosted · v{e(__version__)}</span></header><main>{body}</main></body></html>").encode()
+
+
+class App:
+    def __init__(self, data: Path, source: Path | None = None):
+        self.store = Store(data / "factory.db")
+        self.spaces = Workspaces(data / "workspaces", source)
+        self.runner = Runner(self.store, self.spaces)
+
+    # ---------------------------------------------------------------- pages
+
+    def home(self) -> bytes:
+        rows = "".join(
+            f"<tr><td><a href='/requests/{r['id']}'>#{r['id']} {e(r['title'])}</a>"
+            f"<div class=muted>{e(r['requester'] or 'someone')} · {e(r['source'])}</div></td><td>{chip(r['status'])}</td></tr>"
+            for r in self.store.all()) or "<tr><td class=muted colspan=2>No requests yet.</td></tr>"
+        mode = ("Demo mode: scripted agents on a sample project, no model key and no cost."
+                if self.spaces.demo else f"Project: {e(self.spaces.source)}")
+        return page("Requests", f"""
+<div class=card><h1>What should we build?</h1><p class=sub>Describe it in plain words. The factory writes a plan,
+you approve it, and agents build and test it. {mode}</p>
+<form method=post action=/requests><label for=title>Title</label><input id=title name=title required maxlength=200
+placeholder="Expense tracker totals"><label for=body>What it should do</label><textarea id=body name=body required
+placeholder="Show totals for each category, entries between two days, and the largest categories."></textarea>
+<label for=who>Your name</label><input id=who name=requester maxlength=100 placeholder="Optional">
+<p><button>Send request</button></p></form></div>
+<div class=card><h2>Requests</h2><table><tr><th>Request</th><th>Status</th></tr>{rows}</table></div>""")
+
+    def detail(self, rid: int) -> bytes | None:
+        r = self.store.get(rid)
+        if not r:
+            return None
+        events = self.store.events(rid)
+        log = "".join(f"<div>{e(_clock(x['t']))}  {e(x['text'])}</div>" for x in events if x["kind"] != "trace")
+        parts = [f"""<div class=card><div class=row><h1>#{r['id']} {e(r['title'])}</h1>{chip(r['status'])}</div>
+<p class=sub>From {e(r['requester'] or 'someone')} via {e(r['source'])}.{(' ' + e(r['note'])) if r['note'] else ''}</p>
+<div>{e(r['body'])}</div></div>"""]
+        repo = Path(r["workspace"]) if r["workspace"] else None
+        feats = F.load(repo) if repo and (repo / F.FILE).exists() else []
+        if feats and r["status"] in ("plan_ready", "approved", "building", "done", "needs_attention", "rejected"):
+            parts.append(self._plan(r, feats))
+        if repo and r["status"] in ("building", "done", "needs_attention"):
+            parts.append(self._harness(repo))
+        parts.append(f"<div class=card><h2>Activity</h2><div class=log id=log>{log}</div></div>")
+        last = events[-1]["id"] if events else 0
+        live = POLL % (rid, last, json.dumps(r["status"])) if r["status"] in ("new", "planning", "approved", "building") else ""
+        return page(r["title"], "".join(parts) + live)
+
+    def _plan(self, r: dict, feats: list[F.Feature]) -> str:
+        rows = "".join(
+            f"<tr><td>{e(f.id)}</td><td><b>{e(f.description)}</b><ul class=sig>"
+            + "".join(f"<li>{e(s)}</li>" for s in f.steps) + "</ul></td></tr>" for f in feats)
+        act = ""
+        if r["status"] == "plan_ready":
+            act = f"""<form method=post action=/requests/{r['id']}/decide class=row style="margin-top:14px">
+<input name=who placeholder="Your name" style="max-width:220px"><input name=note placeholder="Note (optional)"
+style="max-width:320px"><button name=decision value=approve>Approve and build</button>
+<button class=ghost name=decision value=reject>Reject</button></form>"""
+        elif r["decided_by"]:
+            act = f"<p class=muted>{'Approved' if r['status'] != 'rejected' else 'Rejected'} by {e(r['decided_by'])}.</p>"
+        return (f"<div class=card><h2>The plan: {len(feats)} features</h2><p class=sub>Each feature is done only when "
+                f"its rules below hold and its tests pass.</p><table><tr><th>Id</th><th>Feature and done rules</th></tr>"
+                f"{rows}</table>{act}</div>")
+
+    def _harness(self, repo: Path) -> str:
+        h = report(repo)
+        cards = []
+        for f in h["features"]:
+            sig = "".join(f"<li class={'ok' if s['held'] else 'no'}>{'✓' if s['held'] else '✗'} {e(s['name'])} "
+                          f"(+{s['points']}): <span class=muted>{e(s['detail'])}</span></li>" for s in f["signals"])
+            tone = {"high": "good", "medium": "warn", "low": "bad"}[f["level"]]
+            cards.append(f"<tr><td style='width:120px'><div class=score>{f['confidence']}</div>"
+                         f"<span class='chip {tone}'>{f['level']} confidence</span></td><td><b>{e(f['id'])} "
+                         f"{e(f['description'])}</b> <span class=muted>· {e(f['state'])}</span><ul class=sig>{sig}</ul></td></tr>")
+        todo = ", ".join(h["not_checked_yet"])
+        return (f"<div class=card><h2>Harness report</h2><p class=sub>Tested with <code>{e(h['test_command'])}</code>. "
+                f"{h['gate_runs']} gate runs, {h['tool_calls']} tool calls checked, {h['blocked']} blocked, "
+                f"{h['spend_usd']:.2f} USD across {h['agent_runs']} agent runs.</p><table>{''.join(cards)}</table>"
+                f"<p class=muted>Not checked yet in this version: {e(todo)}.</p></div>")
+
+    # ---------------------------------------------------------------- actions
+
+    def new_request(self, form: dict) -> int:
+        title, body = form.get("title", "").strip()[:200], form.get("body", "").strip()[:20000]
+        if not title or not body:
+            raise ValueError("A request needs a title and a description.")
+        rid = self.store.create(title, body, "web", form.get("requester", "").strip()[:100])
+        self.runner.submit_plan(rid)
+        return rid
+
+    def decide(self, rid: int, form: dict) -> None:
+        who = form.get("who", "").strip()[:100] or "someone"
+        note = form.get("note", "").strip()[:500]
+        if form.get("decision") == "approve":
+            if self.store.claim(rid, "plan_ready", "approved"):
+                self.store.set(rid, decided_by=who)
+                self.store.event(rid, "step", f"{who} approved the plan." + (f" Note: {note}" if note else ""))
+                self.runner.submit_build(rid)
+        elif form.get("decision") == "reject":
+            if self.store.claim(rid, "plan_ready", "rejected"):
+                self.store.set(rid, decided_by=who, note=note or "Rejected at plan review.")
+                self.store.event(rid, "step", f"{who} rejected the plan." + (f" Note: {note}" if note else ""))
+
+    def api(self, rid: int, after: int) -> dict | None:
+        r = self.store.get(rid)
+        if not r:
+            return None
+        out = {"request": r, "events": [x for x in self.store.events(rid, after) if x["kind"] != "trace"]}
+        repo = Path(r["workspace"]) if r["workspace"] else None
+        if repo and (repo / F.FILE).exists():
+            out["plan"] = [f.spec() | {"passes": f.passes, "tries": f.tries} for f in F.load(repo)]
+            if r["status"] in ("building", "done", "needs_attention"):
+                out["harness"] = report(repo)
+        return out
+
+
+def _clock(t: float) -> str:
+    import time
+    return time.strftime("%H:%M:%S", time.localtime(t))
+
+
+def handler(app: App):
+    class H(BaseHTTPRequestHandler):
+        server_version = "software-factory"
+
+        def log_message(self, *a) -> None:   # quiet: the activity log is the record
+            pass
+
+        def _send(self, code: int, body: bytes, kind: str = "text/html; charset=utf-8") -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _redirect(self, to: str) -> None:
+            self.send_response(HTTPStatus.SEE_OTHER)
+            self.send_header("Location", to)
+            self.end_headers()
+
+        def _form(self) -> dict:
+            n = min(int(self.headers.get("Content-Length") or 0), 100_000)
+            return {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
+
+        def do_GET(self) -> None:
+            path, _, query = self.path.partition("?")
+            if path == "/":
+                return self._send(200, app.home())
+            if path == "/healthz":
+                return self._send(200, b"ok", "text/plain")
+            m = re.fullmatch(r"/requests/(\d+)", path)
+            if m:
+                body = app.detail(int(m[1]))
+                return self._send(200, body) if body else self._send(404, page("Not found", "<p>No such request.</p>"))
+            m = re.fullmatch(r"/api/requests/(\d+)", path)
+            if m:
+                after = int(parse_qs(query).get("after", ["0"])[0] or 0)
+                data = app.api(int(m[1]), after)
+                if data is None:
+                    return self._send(404, b'{"error":"not found"}', "application/json")
+                return self._send(200, json.dumps(data).encode(), "application/json")
+            self._send(404, page("Not found", "<p>No such page.</p>"))
+
+        def do_POST(self) -> None:
+            path = self.path.partition("?")[0]
+            if path == "/requests":
+                try:
+                    rid = app.new_request(self._form())
+                except ValueError as err:
+                    return self._send(400, page("Missing details", f"<p>{e(err)}</p><p><a href='/'>Back</a></p>"))
+                return self._redirect(f"/requests/{rid}")
+            m = re.fullmatch(r"/requests/(\d+)/decide", path)
+            if m:
+                app.decide(int(m[1]), self._form())
+                return self._redirect(f"/requests/{m[1]}")
+            self._send(404, page("Not found", "<p>No such page.</p>"))
+
+    return H
+
+
+def serve(data: Path, source: Path | None, host: str = "127.0.0.1", port: int = 8420) -> int:
+    app = App(data, source)
+    app.runner.start()
+    httpd = ThreadingHTTPServer((host, port), handler(app))
+    mode = "demo mode (scripted agents, sample project)" if source is None else f"project {source}"
+    print(f"Software Factory is running at http://{host}:{port}  ({mode}). Data: {data}", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+    return 0

@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- `factory serve`: a web app for people who do not use a terminal. Send a request in plain words, review and approve the plan, watch the build, and read a harness report with a confidence level for each feature. Demo mode needs no model key. Standard library only. See `docs/web.md`.
+
 ### Changed
 
 - The README, the deploy guide and the workflow template point at the release tag `v0.3.2`.
