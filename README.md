@@ -126,14 +126,14 @@ The GitHub Action is one step:
 
 **Put a wall around the agent first.** The guard below stops accidents and explains each refusal. It is not a security boundary, and a git worktree is not one either. Run the factory inside a container, a microVM or a cloud sandbox, and test that wall with [`sandbox/wall_check.py`](sandbox/README.md).
 
-**Evaluate the factory itself.** [`eval/`](eval/README.md) holds a sample application, ten tasks with hidden tests, seven planted defects and a replay of 90 tool calls through the guard. Three of its four parts need no model:
+**Evaluate the factory itself.** [`eval/`](eval/README.md) holds a sample application, ten tasks with hidden tests, seven planted defects and a replay of 93 tool calls through the guard. Three of its four parts need no model:
 
 ```bash
 pip install pytest
 python eval/run.py offline
 ```
 
-Today that prints: the guard blocks 50 of 52 calls that must be blocked and allows all 38 that must be allowed. The gate catches 5 of 7 planted defects, and the hidden tests catch the other 2. The two guard misses are limits of any guard that reads commands ([issue 27](https://github.com/itguruhaseeb/software-factory/issues/27)). The test suite pins these numbers, so a change that moves one fails CI until someone updates the expected file on purpose.
+Today that prints: the guard blocks 52 of 54 calls that must be blocked and allows all 39 that must be allowed. The gate catches 5 of 7 planted defects, and the hidden tests catch the other 2. The two guard misses are limits of any guard that reads commands ([issue 27](https://github.com/itguruhaseeb/software-factory/issues/27)). The test suite pins these numbers, so a change that moves one fails CI until someone updates the expected file on purpose.
 
 ## The control plane
 

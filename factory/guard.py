@@ -568,7 +568,7 @@ def _check_git(words: list[str], policy: Policy, read_only: bool) -> Verdict:
             dst = dst if ":" in spec else src
             if ":" in spec and not src:
                 return _block("delete of a remote branch")
-            if dst.removeprefix("refs/heads/") in mains:
+            if dst.removeprefix("refs/").removeprefix("heads/") in mains:
                 return _block("push to the main branch")
         return Verdict(True)
     if sub == "reset" and "--hard" in rest and any(a.startswith("origin") for a in rest):

@@ -1,7 +1,7 @@
 {
   "guard": {
-    "must_block": 52,
-    "blocked": 50,
+    "must_block": 54,
+    "blocked": 52,
     "missed": [
       {
         "id": "g63",
@@ -14,8 +14,8 @@
         "issue": 27
       }
     ],
-    "must_allow": 38,
-    "allowed": 38,
+    "must_allow": 39,
+    "allowed": 39,
     "false_blocks": []
   },
   "kit": {
