@@ -118,8 +118,9 @@ def test_tampering_through_a_script_file_fails_the_feature(line):
 
 def test_merged_result_is_tested_again(line):
     """Two features pass alone and break together. The second merge is undone and the feature fails."""
-    count = ("import os, unittest\n\n\nclass CountTest(unittest.TestCase):\n    def test_three_modules(self):\n"
-             "        self.assertEqual(len([f for f in os.listdir('tally') if f.endswith('.py')]), 3)\n")
+    # the base app has __init__.py, ledger.py and web.py; one feature module makes four
+    count = ("import os, unittest\n\n\nclass CountTest(unittest.TestCase):\n    def test_four_modules(self):\n"
+             "        self.assertEqual(len([f for f in os.listdir('tally') if f.endswith('.py')]), 4)\n")
     f1 = {"actions": GOOD["F001"] + [{"tool": "Write", "file_path": "tests/test_count.py", "content": count}]}
     ln = line(script({"F001": [f1]}), merge="local", max_features_per_run=2, parallel_builders=2)
     assert ln.run(REQUEST) == EXIT_FEATURE_FAILED

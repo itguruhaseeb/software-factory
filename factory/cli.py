@@ -7,6 +7,7 @@
     factory add "..."            add one feature to the plan by hand
     factory status [--json]      show the feature list
     factory report               write a one-page HTML report of the factory's state
+    factory evidence             photograph the running app and write a guide to what was built
 """
 from __future__ import annotations
 
@@ -32,6 +33,20 @@ def _status_rows(repo: Path, cfg: Config) -> list[dict]:
                      "description": f.description, "steps": f.steps, "last_reason": f.last_reason,
                      "branch": G.branch_for(f.id) if in_review else ""})
     return rows
+
+
+def cmd_evidence(a) -> int:
+    from . import evidence
+    repo = Path(a.repo).resolve()
+    cfg = Config.load(repo)
+    shots = evidence.screenshots(repo, cfg)
+    if shots["skipped"]:
+        print(f"No screenshots: {shots['skipped']}")
+    for p in shots["pages"]:
+        print(f"{'ok  ' if p['ok'] else 'fail'} {p['page']}  " + (p["file"] or p["error"]))
+    evidence.guide(repo, cfg, a.request)
+    print(f"Wrote {evidence.evidence_dir(repo) / 'GUIDE.md'}")
+    return 0 if all(p["ok"] for p in shots["pages"]) else 1
 
 
 def cmd_status(a) -> int:
@@ -183,6 +198,10 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--repo", default=".")
     rp.add_argument("--out", help="output file (default: .factory/report.html)")
 
+    ev = sub.add_parser("evidence", help="start the app, photograph its pages and write a guide to what was built")
+    ev.add_argument("--repo", default=".")
+    ev.add_argument("--request", default="", help="the request in plain words, to quote at the top of the guide")
+
     a = p.parse_args(argv)
     try:
         if a.cmd == "status":
@@ -210,6 +229,8 @@ def main(argv: list[str] | None = None) -> int:
             return serve(Path(a.data).resolve(), source, a.host, a.port)
         if a.cmd == "pr-body":
             return cmd_pr_body(a)
+        if a.cmd == "evidence":
+            return cmd_evidence(a)
         if a.cmd == "report":
             from .report import write_report
             out = write_report(Path(a.repo).resolve(), Path(a.out) if a.out else None)

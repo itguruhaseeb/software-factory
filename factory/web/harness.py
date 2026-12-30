@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..config import Config
+from ..evidence import evidence_dir, load_screens
 from ..report import _jsonl, collect
 
 
@@ -72,5 +73,6 @@ def report(repo: Path) -> dict:
         "blocked": len(data["blocked"]),
         "gate_runs": data["gate_runs"],
         "test_command": cfg.test_command,
-        "not_checked_yet": ["Screenshots of the running app", "Generated user docs"],
+        "screens": load_screens(repo),
+        "guide": (evidence_dir(repo) / "GUIDE.md").exists(),
     }

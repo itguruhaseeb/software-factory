@@ -5,10 +5,12 @@ import os
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .guard import DEFAULT_FIXTURES, DEFAULT_GATE_INPUTS, DEFAULT_HOSTS, DEFAULT_REGISTRIES, Policy, command_files
 
 FILE = "factory.toml"
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 
 class ConfigError(Exception):
@@ -42,6 +44,10 @@ class Config:
     protected_paths: list[str] = field(default_factory=list)                                 # extra globs no agent may write
     fixture_paths: list[str] = field(default_factory=lambda: list(DEFAULT_FIXTURES))         # existing test data: read-only
     gate_inputs: list[str] = field(default_factory=lambda: list(DEFAULT_GATE_INPUTS))        # existing test setup: read-only
+    app_command: str | None = None          # starts the built app for screenshots, e.g. "./init.sh serve". None skips them.
+    app_url: str = "http://127.0.0.1:8000"  # where app_command serves the app. Only this machine: localhost or 127.0.0.1.
+    screenshot_pages: list[str] = field(default_factory=lambda: ["/"])                     # paths under app_url to photograph
+    app_start_timeout_s: int = 60           # how long the app may take to answer before the screenshots give up
     warnings: list[str] = field(default_factory=list, repr=False, compare=False)
 
     @classmethod
@@ -95,6 +101,14 @@ class Config:
                 f"{FILE}: run_budget_usd is {self.run_budget_usd:.2f}, but one feature can need "
                 f"{self.feature_budget_usd:.2f} (builder_budget_usd + inspector_budget_usd). "
                 "Raise run_budget_usd or lower the two agent limits.")
+        if self.app_start_timeout_s < 1:
+            raise ConfigError(f"{FILE}: app_start_timeout_s must be 1 or more")
+        if urlsplit(self.app_url).scheme != "http" or urlsplit(self.app_url).hostname not in LOCAL_HOSTS:
+            raise ConfigError(f"{FILE}: app_url must be an http address on this machine (localhost or 127.0.0.1), "
+                              f"not {self.app_url!r}")
+        for page in self.screenshot_pages:
+            if not page.startswith("/") or page.startswith("//"):
+                raise ConfigError(f"{FILE}: each entry in screenshot_pages must be a path that starts with /, not {page!r}")
         if not self.test_command.strip():
             raise ConfigError(f"{FILE}: test_command is empty")
 

@@ -7,3 +7,7 @@ max_features_per_run = 3
 max_tries = 3
 merge = "local"
 base_branch = "main"
+# The harness starts the app and photographs these pages after the build.
+app_command = "./init.sh serve"
+app_url = "http://127.0.0.1:8765"
+screenshot_pages = ["/"]

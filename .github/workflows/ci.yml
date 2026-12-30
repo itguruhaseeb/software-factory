@@ -31,6 +31,25 @@ jobs:
         run: python eval/run.py offline
       - name: Demo
         run: factory demo --clean
+      - name: Screenshots with a real browser
+        if: matrix.python == '3.12'
+        run: |
+          factory demo --dir "$RUNNER_TEMP/shots"
+          python - "$RUNNER_TEMP/shots/.factory/evidence" <<'PY'
+          import json, sys, pathlib
+          d = pathlib.Path(sys.argv[1])
+          s = json.loads((d / "screens.json").read_text())
+          assert not s["skipped"] and all(p["ok"] for p in s["pages"]), s
+          png = (d / "screens" / "01-home.png").read_bytes()
+          assert png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 5000, len(png)
+          print("photographed", [p["page"] for p in s["pages"]], len(png), "bytes")
+          PY
+      - name: Keep the screenshot and the guide
+        if: matrix.python == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-evidence
+          path: ${{ runner.temp }}/shots/.factory/evidence/
 
   package:
     runs-on: ubuntu-latest

@@ -11,6 +11,7 @@ from urllib.parse import parse_qs
 
 from .. import __version__
 from .. import features as F
+from ..evidence import SHOT_NAME, evidence_dir, load_guide
 from .harness import report
 from .intake import Settings, Slack, token_ok
 from .jobs import Runner, Workspaces
@@ -44,7 +45,9 @@ color:var(--warn)}.bad{background:#fde7e5;color:var(--bad)}.ask{background:#e4eb
 border-radius:8px;padding:12px;max-height:340px;overflow:auto;white-space:pre-wrap}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.score{font-size:26px;font-weight:700}
 ul.sig{margin:6px 0 0;padding-left:18px}ul.sig li{margin:2px 0}.ok{color:var(--good)}.no{color:var(--bad)}
-a{color:var(--ask)}
+a{color:var(--ask)}.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+figure{margin:0}figure img{width:100%;border:1px solid var(--line);border-radius:8px;display:block}
+figcaption{font-size:12px;color:var(--ink2);margin-top:4px}
 """
 
 POLL = """
@@ -117,7 +120,7 @@ placeholder="Show totals for each category, entries between two days, and the la
         if feats and r["status"] in ("plan_ready", "approved", "building", "done", "needs_attention", "rejected"):
             parts.append(self._plan(r, feats))
         if repo and r["status"] in ("building", "done", "needs_attention"):
-            parts.append(self._harness(repo))
+            parts.append(self._harness(rid, repo))
         parts.append(f"<div class=card><h2>Activity</h2><div class=log id=log>{log}</div></div>")
         last = events[-1]["id"] if events else 0
         live = POLL % (rid, last, json.dumps(r["status"])) if r["status"] in ("new", "planning", "approved", "building") else ""
@@ -139,7 +142,7 @@ style="max-width:320px"><button name=decision value=approve>Approve and build</b
                 f"its rules below hold and its tests pass.</p><table><tr><th>Id</th><th>Feature and done rules</th></tr>"
                 f"{rows}</table>{act}</div>")
 
-    def _harness(self, repo: Path) -> str:
+    def _harness(self, rid: int, repo: Path) -> str:
         h = report(repo)
         cards = []
         for f in h["features"]:
@@ -149,11 +152,60 @@ style="max-width:320px"><button name=decision value=approve>Approve and build</b
             cards.append(f"<tr><td style='width:120px'><div class=score>{f['confidence']}</div>"
                          f"<span class='chip {tone}'>{f['level']} confidence</span></td><td><b>{e(f['id'])} "
                          f"{e(f['description'])}</b> <span class=muted>· {e(f['state'])}</span><ul class=sig>{sig}</ul></td></tr>")
-        todo = ", ".join(h["not_checked_yet"])
         return (f"<div class=card><h2>Harness report</h2><p class=sub>Tested with <code>{e(h['test_command'])}</code>. "
                 f"{h['gate_runs']} gate runs, {h['tool_calls']} tool calls checked, {h['blocked']} blocked, "
-                f"{h['spend_usd']:.2f} USD across {h['agent_runs']} agent runs.</p><table>{''.join(cards)}</table>"
-                f"<p class=muted>Not checked yet in this version: {e(todo)}.</p></div>")
+                f"{h['spend_usd']:.2f} USD across {h['agent_runs']} agent runs.</p><table>{''.join(cards)}</table></div>"
+                + self._evidence(rid, h))
+
+    def _evidence(self, rid: int, h: dict) -> str:
+        screens = h.get("screens")
+        if screens is None:
+            return ""
+        pics = "".join(
+            f"<figure><a href='/requests/{rid}/evidence/screens/{e(p['file'])}'><img alt='{e(p['page'])}' "
+            f"src='/requests/{rid}/evidence/screens/{e(p['file'])}'></a><figcaption><code>{e(p['page'])}</code>"
+            f"</figcaption></figure>" for p in screens["pages"] if p["ok"])
+        missed = screens["skipped"] or "; ".join(f"{p['page']}: {p['error']}" for p in screens["pages"] if not p["ok"])
+        guide = (f"<p><a href='/requests/{rid}/guide'>Read the guide to what was built</a> · "
+                 f"<a href='/requests/{rid}/evidence/GUIDE.md'>GUIDE.md</a></p>") if h.get("guide") else ""
+        return (f"<div class=card><h2>Screenshots and guide</h2><p class=sub>The harness started the app and opened "
+                f"each page in a headless browser.</p><div class=shots>{pics}</div>"
+                + (f"<p class=muted>Not photographed: {e(missed)}</p>" if missed else "") + guide + "</div>")
+
+    def guide_page(self, rid: int) -> bytes | None:
+        r = self.store.get(rid)
+        g = load_guide(Path(r["workspace"])) if r and r["workspace"] else None
+        if not g:
+            return None
+        feats = "".join(
+            f"<div class=card><div class=row><h2>{e(f['id'])}: {e(f['description'])}</h2>"
+            f"<span class='chip {'good' if f['passes'] else 'warn'}'>{'Passes' if f['passes'] else 'Not passing yet'}"
+            f"</span></div><p class=sub>Confidence {f['confidence']} of 100 ({e(f['level'])}).</p>"
+            f"<b>How to check it</b><ul class=sig>{''.join(f'<li>{e(s)}</li>' for s in f['how_to_check'])}</ul>"
+            + (f"<p class=muted>What the factory checked: {e('; '.join(f['evidence']))}.</p>" if f["evidence"] else "")
+            + (f"<p class=no>What is still open: {e(f['open'])}</p>" if f["open"] else "") + "</div>"
+            for f in g["features"])
+        pics = "".join(f"<figure><img alt='{e(p['page'])}' src='/requests/{rid}/evidence/screens/{e(p['file'])}'>"
+                       f"<figcaption><code>{e(p['page'])}</code></figcaption></figure>" for p in g["screens"])
+        return page(f"Guide: {r['title']}", f"""<div class=card><h1>What was built</h1><p class=sub>The factory wrote
+this guide from the plan, the test runs and the screenshots. No model wrote it.</p><p>{e(g['summary'])}</p>
+<p><a href='/requests/{rid}'>Back to request #{rid}</a> · <a href='/requests/{rid}/evidence/GUIDE.md'>GUIDE.md</a></p></div>
+{feats}<div class=card><h2>Screenshots</h2><div class=shots>{pics}</div>"""
+            + (f"<p class=muted>Not photographed: {e(g['screens_note'])}</p>" if g["screens_note"] else "") + "</div>")
+
+    def evidence_file(self, rid: int, name: str) -> tuple[bytes, str] | None:
+        """One file from the evidence folder: a screenshot or GUIDE.md. Nothing else is served."""
+        r = self.store.get(rid)
+        if not r or not r["workspace"]:
+            return None
+        if name == "GUIDE.md":
+            kind = "text/markdown; charset=utf-8"
+        elif name.startswith("screens/") and SHOT_NAME.fullmatch(name[len("screens/"):]):
+            kind = "image/png"
+        else:
+            return None
+        path = evidence_dir(Path(r["workspace"])) / name
+        return (path.read_bytes(), kind) if path.is_file() else None
 
     # ---------------------------------------------------------------- actions
 
@@ -249,6 +301,14 @@ def handler(app: App):
             if m:
                 body = app.detail(int(m[1]))
                 return self._send(200, body) if body else self._send(404, page("Not found", "<p>No such request.</p>"))
+            m = re.fullmatch(r"/requests/(\d+)/guide", path)
+            if m:
+                body = app.guide_page(int(m[1]))
+                return self._send(200, body) if body else self._send(404, page("Not found", "<p>No guide yet.</p>"))
+            m = re.fullmatch(r"/requests/(\d+)/evidence/(.+)", path)
+            if m:
+                found = app.evidence_file(int(m[1]), m[2])
+                return self._send(200, *found) if found else self._send(404, b"not found", "text/plain")
             m = re.fullmatch(r"/api/requests/(\d+)", path)
             if m:
                 after = int(parse_qs(query).get("after", ["0"])[0] or 0)

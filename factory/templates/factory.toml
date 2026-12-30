@@ -33,3 +33,12 @@ remote = "origin"
 
 # Existing test data. A builder may add files here, but may not change one that is already on base_branch.
 # fixture_paths = ["tests/data/**", "tests/fixtures/**", "**/__snapshots__/**"]
+
+# Screenshots for the harness report. After the build, the factory starts app_command in the
+# workspace, waits for app_url to answer, photographs each page with a headless Chrome, Chromium
+# or Edge (or the command in FACTORY_BROWSER), then stops the app. Leave app_command out to skip.
+# app_url must be on this machine.
+# app_command = "./init.sh serve"
+# app_url = "http://127.0.0.1:8000"
+# screenshot_pages = ["/", "/reports"]
+# app_start_timeout_s = 60

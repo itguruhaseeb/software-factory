@@ -77,6 +77,22 @@ def test_a_request_goes_from_intake_to_a_harness_report(site):
     assert "Lee approved the plan." in texts
     assert any(t.startswith("Build round 2") for t in texts)    # bugs went back to a builder
 
+    # the harness started the sample app, photographed it and wrote a guide
+    assert "1 of 1 pages photographed." in texts and "The harness wrote a guide to what was built." in texts
+    shot = api["harness"]["screens"]["pages"][0]
+    assert shot["ok"] and shot["file"] == "01-home.png"
+    assert "Screenshots and guide" in page and "/requests/1/evidence/screens/01-home.png" in page
+    assert urllib.request.urlopen(base + "/requests/1/evidence/screens/01-home.png").read()[:8] == b"\x89PNG\r\n\x1a\n"
+    guide = get(base + "/requests/1/guide")
+    assert "What was built" in guide and "Categories that differ only by letter case" in guide
+    assert get(base + "/requests/1/evidence/GUIDE.md").startswith("# What was built")
+    for bad in ("../factory.db", "screens/../../factory.toml", "guide.json", "app.log", "screens/x.png"):
+        try:
+            urllib.request.urlopen(base + "/requests/1/evidence/" + bad)
+            raise AssertionError(f"served {bad}")
+        except urllib.error.HTTPError as err:
+            assert err.code == 404
+
 
 def test_a_rejected_plan_never_builds(site):
     app, base = site
