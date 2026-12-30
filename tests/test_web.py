@@ -136,3 +136,32 @@ def test_confidence_comes_only_from_checks_that_held():
     sig = [{"points": 50, "held": True}, {"points": 20, "held": False}, {"points": 10, "held": True}]
     assert score(sig) == 60 and level(60) == "medium" and level(59) == "low"
     assert level(85) == "high" and level(10) == "low"
+
+
+def test_every_page_of_the_app_opens(site):
+    app, base = site
+    post(base + "/requests", {"title": "Budget alerts", "body": "Warn over budget.", "kind": "ticket", "requester": "Priya"})
+    app.runner.wait()
+    pages = {"/": ["Overview", "Waiting for your review", "Budget alerts", "Review plan"],
+             "/requests": ["Needs review", "Budget alerts"],
+             "/requests?view=review": ["Budget alerts"], "/requests?view=done": ["No requests here yet"],
+             "/requests/new": ["What should we build?", "Paste meeting notes"],
+             "/requests/1": ["Approve and build", "How it will be checked", "Planner"],
+             "/agents": ["Recent agent actions"], "/integrations": ["Slack", "/integrations/slack/commands"],
+             "/welcome": ["How it works", "Send a first request"], "/settings": ["test_command", "factory.toml"]}
+    for path, words in pages.items():
+        html = get(base + path)
+        for w in words:
+            assert w in html, (path, w)
+    assert app.store.get(1)["source"] == "ticket"
+    assert "Priya · Ticket" in get(base + "/")
+
+
+def test_a_bad_request_keeps_what_was_typed(site):
+    _, base = site
+    try:
+        urllib.request.urlopen(urllib.request.Request(base + "/requests", data=b"title=&body=Keep+me&kind=ticket", method="POST"))
+        raise AssertionError("accepted")
+    except urllib.error.HTTPError as err:
+        page = err.read().decode()
+        assert err.code == 400 and "Keep me" in page and 'value="ticket" checked' in page

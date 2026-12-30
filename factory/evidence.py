@@ -108,6 +108,15 @@ def _stop(proc: subprocess.Popen) -> None:
         proc.wait(timeout=5)
 
 
+def _stop_group(proc: subprocess.Popen) -> None:
+    """Stop any helper processes the browser left behind in its group."""
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def _photograph(browser: list[str], url: str, target: Path) -> str | None:
     """One headless screenshot. Returns why it failed, or None.
 
@@ -127,16 +136,27 @@ def _one_shot(browser: list[str], url: str, target: Path, sandbox: bool) -> str 
                  f"--user-data-dir={profile}", "--window-size=1280,800", f"--screenshot={target}"]
         if not sandbox:
             flags.insert(0, "--no-sandbox")
+        # Output goes to a file, and the browser runs in its own process group: a browser's helper
+        # processes can hold a pipe open after it dies, which would hang the harness forever.
+        log = Path(profile) / "browser.log"
         try:
-            out = subprocess.run([*browser, *flags, url], capture_output=True, text=True, timeout=60)
-        except subprocess.TimeoutExpired:
-            return "The browser took more than 60 seconds."
+            with open(log, "w") as out:
+                proc = subprocess.Popen([*browser, *flags, url], stdout=out, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, start_new_session=True)
+                try:
+                    code = proc.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    _stop(proc)
+                    return "The browser took more than 60 seconds."
+                finally:
+                    _stop_group(proc)
         except OSError as err:
             return f"The browser could not start: {err}"
+        text = log.read_text(errors="replace")
     if target.exists() and target.read_bytes()[:8] == PNG:
         return None
-    lines = [ln for ln in (out.stderr + out.stdout).splitlines() if ln.strip() and "stack trace" not in ln]
-    return f"The browser made no picture (exit code {out.returncode}): {(lines[-1] if lines else 'no output')[:200]}"
+    lines = [ln for ln in text.splitlines() if ln.strip() and "stack trace" not in ln]
+    return f"The browser made no picture (exit code {code}): {(lines[-1] if lines else 'no output')[:200]}"
 
 
 def screenshots(repo: Path, cfg: Config) -> dict:

@@ -23,6 +23,23 @@ The repository needs what `factory doctor` checks for: a `factory.toml`, a commi
 
 The app listens on this machine only. Use `--host 0.0.0.0` only behind your own sign-in proxy: phase 1 has no accounts.
 
+## The pages
+
+![The overview: plans waiting for review, work in progress, finished requests with their confidence, and the guard's count](img/overview.png)
+
+- **Overview.** What waits for your review, what is building, what finished this week, and the average confidence. A first-run checklist until the setup is done.
+- **Requests.** Every request with its stage, progress and confidence, filtered by waiting for review, in progress, done, needs attention or rejected.
+- **New request.** Pick what you have (an idea, a ticket, meeting notes), describe it in plain words, and send it.
+- **Request page.** A stepper from request to report, the plan with its done rules, Approve and Reject, the build and fix loop round by round, the harness report with a confidence ring per feature, screenshots and the guide.
+- **Agents.** Which agents are running on which request, what each one did last, and every action the guard stopped, with the reason.
+- **Integrations.** The Slack and JSON endpoints, whether each is on, and how to turn it on.
+- **Get started.** Eight setup steps and how the factory works.
+- **Settings.** What `factory.toml` says, and where the app keeps its data.
+
+![A plan waiting for review](img/plan-review.png)
+
+![A finished request: the fix loop, the harness report and the screenshots](img/request-done.png)
+
 ## What happens to a request
 
 1. **Intake.** A title and a description in plain words, from the browser, [Slack or the JSON API](integrations.md).
