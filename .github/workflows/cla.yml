@@ -1,0 +1,27 @@
+name: cla
+# Every commit author has signed the contributor agreement once. The result is the commit
+# status cla/signed. See CONTRIBUTING.md.
+# Runs from the base branch with a write token. It never checks out or runs code from the pull request.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created]
+
+jobs:
+  cla:
+    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Every author has signed the contributor agreement
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/contrib_check.py cla

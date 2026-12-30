@@ -13,6 +13,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Changed
 
 - The README, the deploy guide and the workflow template point at the release tag `v0.3.2`.
+- The `dco` and `cla` checks now run in two separate workflows. Before, each pull request also got a skipped copy of each check, which a required-check rule could read as a pass.
 
 ### Fixed
 

@@ -1,0 +1,21 @@
+name: dco
+# Every commit in a pull request carries a Signed-off-by line for its author. See CONTRIBUTING.md.
+# Kept apart from the cla workflow so each check has exactly one run per pull request and a skipped
+# job can never stand in for a failed one.
+on:
+  pull_request:
+
+jobs:
+  dco:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}   # the checker comes from the base branch
+      - name: Every commit is signed off
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/contrib_check.py dco
