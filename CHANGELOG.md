@@ -6,6 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
+- A contributor agreement and a sign-off on every commit. Each new contributor signs `CLA.md` once, by a comment on their first pull request, and every commit carries a `Signed-off-by:` line (`DCO`). Two checks, `cla/signed` and `dco`, gate every pull request. See `CONTRIBUTING.md`.
 - Requests from Slack and from a JSON endpoint. `/factory` in a channel sends a request, the plan comes back with Approve and Reject buttons, and the result is posted in the same thread. `SLACK_APPROVERS` limits who can decide. `POST /api/requests` with a bearer token takes requests from ticket systems, meeting-notes tools and scripts. Both are off until configured. See `docs/integrations.md`.
 - `factory serve`: a web app for people who do not use a terminal. Send a request in plain words, review and approve the plan, watch the build, and read a harness report with a confidence level for each feature. Demo mode needs no model key. Standard library only. See `docs/web.md`.
 
