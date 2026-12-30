@@ -109,22 +109,34 @@ def _stop(proc: subprocess.Popen) -> None:
 
 
 def _photograph(browser: list[str], url: str, target: Path) -> str | None:
-    """One headless screenshot. Returns why it failed, or None."""
+    """One headless screenshot. Returns why it failed, or None.
+
+    Chrome's sandbox needs kernel features that some hosts turn off (root, many containers,
+    Ubuntu 24.04 runners). When the browser dies without a picture, it gets one more try
+    without the sandbox. The page is the app the factory just built and started itself."""
+    error = _one_shot(browser, url, target, sandbox=not (hasattr(os, "geteuid") and os.geteuid() == 0))
+    if error and "--no-sandbox" not in browser:
+        retry = _one_shot(browser, url, target, sandbox=False)
+        return None if retry is None else f"{error} Without the sandbox: {retry}"
+    return error
+
+
+def _one_shot(browser: list[str], url: str, target: Path, sandbox: bool) -> str | None:
     with tempfile.TemporaryDirectory(prefix="factory-browser-") as profile:
-        cmd = [*browser, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
-               f"--user-data-dir={profile}", "--window-size=1280,800", f"--screenshot={target}", url]
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            cmd.insert(len(browser), "--no-sandbox")   # Chrome will not start as root with its sandbox on
+        flags = ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+                 f"--user-data-dir={profile}", "--window-size=1280,800", f"--screenshot={target}"]
+        if not sandbox:
+            flags.insert(0, "--no-sandbox")
         try:
-            out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            out = subprocess.run([*browser, *flags, url], capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired:
             return "The browser took more than 60 seconds."
         except OSError as err:
             return f"The browser could not start: {err}"
     if target.exists() and target.read_bytes()[:8] == PNG:
         return None
-    tail = (out.stderr or out.stdout).strip().splitlines()[-1:] or ["no output"]
-    return f"The browser made no picture (exit code {out.returncode}): {tail[0][:200]}"
+    lines = [ln for ln in (out.stderr + out.stdout).splitlines() if ln.strip() and "stack trace" not in ln]
+    return f"The browser made no picture (exit code {out.returncode}): {(lines[-1] if lines else 'no output')[:200]}"
 
 
 def screenshots(repo: Path, cfg: Config) -> dict:

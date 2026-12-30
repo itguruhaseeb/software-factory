@@ -96,3 +96,15 @@ def test_factory_browser_off_and_custom(monkeypatch):
     assert evidence.find_browser() is None
     monkeypatch.setenv("FACTORY_BROWSER", "/opt/chrome --some-flag")
     assert evidence.find_browser() == ["/opt/chrome", "--some-flag"]
+
+
+def test_a_browser_that_needs_the_sandbox_off_gets_a_second_try(line, monkeypatch, tmp_path):
+    fake = tmp_path / "sandboxed_browser.py"
+    real = __import__("pathlib").Path(__file__).parent / "fake_browser.py"
+    fake.write_text("import sys, runpy\n"
+                    "if '--no-sandbox' not in sys.argv:\n    sys.exit('sandbox unavailable')\n"
+                    f"runpy.run_path({str(real)!r}, run_name='__main__')\n")
+    monkeypatch.setenv("FACTORY_BROWSER", f"{sys.executable} {fake}")
+    ln = built(line)
+    shots = evidence.screenshots(ln.repo, ln.cfg())
+    assert shots["pages"][0]["ok"], shots
