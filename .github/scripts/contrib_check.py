@@ -6,8 +6,9 @@
 A contributor signs the agreement once, by commenting the sign line on a pull request.
 Signatures live on the `cla-signatures` branch, one JSON file, with who signed, when and where.
 
-Standard library only. The `cla` check runs on `pull_request_target` and `issue_comment`, from
-the base branch: it never checks out or runs code from the pull request.
+Standard library only. The `cla` check runs when a pull request's `dco` run finishes
+(`workflow_run`) and on `issue_comment`, from the default branch: it never checks out or runs
+code from the pull request.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -161,6 +163,28 @@ def run_dco() -> int:
     return 1
 
 
+def pr_for_run(gh, run: dict) -> tuple[int, str] | None:
+    """The open pull request a finished dco run was for, and its head commit.
+
+    GitHub leaves run["pull_requests"] empty for a pull request from a fork, so then the
+    pull request is looked up by its branch. Either way, it counts only if its head is the
+    commit the run checked."""
+    head = run["head_sha"]
+    numbers = [p["number"] for p in run.get("pull_requests") or []]
+    if not numbers:
+        owner = ((run.get("head_repository") or {}).get("owner") or {}).get("login", "")
+        branch = run.get("head_branch") or ""
+        if not owner or not branch:
+            return None
+        query = urllib.parse.urlencode({"state": "open", "head": f"{owner}:{branch}"})
+        numbers = [p["number"] for p in gh.call("GET", f"pulls?{query}")]
+    for number in numbers:
+        pull = gh.call("GET", f"pulls/{number}")
+        if pull["state"] == "open" and pull["head"]["sha"] == head:
+            return number, head
+    return None
+
+
 def run_cla() -> int:
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     gh = GitHub()
@@ -170,6 +194,11 @@ def run_cla() -> int:
     elif "pull_request" in (event.get("issue") or {}):
         pr = event["issue"]["number"]
         head = gh.call("GET", f"pulls/{pr}")["head"]["sha"]
+    elif "workflow_run" in event:
+        found = pr_for_run(gh, event["workflow_run"])
+        if not found:
+            return 0   # the run was not for an open pull request
+        pr, head = found
     else:
         return 0   # a comment on a plain issue
     allow = load_allowlist()

@@ -13,6 +13,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Changed
 
 - The README, the deploy guide and the workflow template point at the release tag `v0.3.2`.
+- The `cla` check now runs when a pull request's `dco` run finishes (`workflow_run`), not on `pull_request_target`, which GitHub blocks on public repositories by default. It still runs from the default branch and never runs code from the pull request. A pull request from a fork is found by its branch, and only if its head is the commit that was checked.
 - The `dco` and `cla` checks now run in two separate workflows. Before, each pull request also got a skipped copy of each check, which a required-check rule could read as a pass.
 
 ### Fixed

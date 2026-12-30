@@ -1,16 +1,21 @@
 name: cla
 # Every commit author has signed the contributor agreement once. The result is the commit
-# status cla/signed. See CONTRIBUTING.md.
-# Runs from the base branch with a write token. It never checks out or runs code from the pull request.
+# status cla/signed on the pull request's head. See CONTRIBUTING.md.
+#
+# It runs after the dco check of a pull request finishes, and when someone comments on a
+# pull request. GitHub blocks pull_request_target on public repositories by default, so this
+# uses workflow_run instead. Either way the job runs from the default branch with a write token,
+# and it never checks out or runs code from the pull request: it reads commit metadata only.
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: [dco]
+    types: [completed]
   issue_comment:
     types: [created]
 
 jobs:
   cla:
-    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    if: github.event_name == 'workflow_run' || github.event.issue.pull_request
     runs-on: ubuntu-latest
     permissions:
       contents: write
