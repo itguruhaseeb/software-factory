@@ -22,7 +22,12 @@ jobs:
       - name: Every commit is signed off
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/contrib_check.py dco
+        run: |
+          if [ ! -f .github/scripts/contrib_check.py ]; then
+            echo "The checker is not on the base branch yet: this is the pull request that adds it."
+            exit 0
+          fi
+          python3 .github/scripts/contrib_check.py dco
 
   cla:
     # Runs from the base branch with a write token. It never checks out or runs code from the pull request.
