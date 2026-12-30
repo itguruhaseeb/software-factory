@@ -1,6 +1,7 @@
 """Phase 3 evidence: screenshots of the running app and the guide to what was built."""
 import json
 import os
+from pathlib import Path
 import socket
 import sys
 
@@ -108,3 +109,39 @@ def test_a_browser_that_needs_the_sandbox_off_gets_a_second_try(line, monkeypatc
     ln = built(line)
     shots = evidence.screenshots(ln.repo, ln.cfg())
     assert shots["pages"][0]["ok"], shots
+
+
+
+def test_a_browser_that_hangs_is_stopped_and_its_helpers_too(line, monkeypatch, tmp_path):
+    # the browser starts a helper that keeps its output open, then never makes a picture
+    hang = tmp_path / "hanging_browser.py"
+    pidfile = tmp_path / "helper.pid"
+    hang.write_text("import subprocess, sys, time\n"
+                    "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\n"
+                    f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+                    "time.sleep(600)\n")
+    monkeypatch.setenv("FACTORY_BROWSER", f"{sys.executable} {hang}")
+    real_wait = evidence.subprocess.Popen.wait
+
+    def short_wait(self, timeout=None):   # 60 seconds in real use; 2 here
+        return real_wait(self, timeout=2 if timeout == 60 else timeout)
+    monkeypatch.setattr(evidence.subprocess.Popen, "wait", short_wait)
+    ln = built(line)
+    import time
+    start = time.monotonic()
+    shots = evidence.screenshots(ln.repo, ln.cfg())
+    assert time.monotonic() - start < 30
+    assert "more than 60 seconds" in shots["pages"][0]["error"]
+    helper = int(pidfile.read_text())
+    time.sleep(0.2)
+    assert not alive(helper)
+
+
+def alive(pid: int) -> bool:
+    """True if the process runs. A zombie (dead, not yet reaped) counts as stopped."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    status = Path(f"/proc/{pid}/status")
+    return not (status.exists() and "\nState:\tZ" in status.read_text())
