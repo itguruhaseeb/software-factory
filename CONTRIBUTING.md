@@ -13,6 +13,15 @@ python eval/run.py offline   # the guard replay, the task set and the planted de
 factory demo                 # the whole line on a sample project
 ```
 
+## Before your first pull request
+
+Two checks run on every pull request. A pull request merges only when both are green.
+
+1. **Contributor agreement (`cla/signed`).** Read [CLA.md](CLA.md). On your first pull request, a bot asks you to sign: post the line it shows as a comment. You sign once, and it covers all your later contributions. You keep the copyright in your work. The agreement lets the project use and relicense it.
+2. **Sign-off on every commit (`dco`).** Each commit carries a `Signed-off-by: Your Name <your@email>` line for the email the commit is made with. It certifies the [Developer Certificate of Origin](DCO). Add it with `git commit -s`. To fix commits you already made: `git rebase --signoff main`, then push again.
+
+The commit email must be linked to your GitHub account, so the check can tell who wrote each commit.
+
 ## Rules of the project
 
 1. Open an issue first for anything larger than a bug fix, so we agree on the shape.
@@ -34,4 +43,4 @@ factory demo                 # the whole line on a sample project
 
 Every pull request is tested on a clean checkout: the test suite, the offline eval and the demo. Expect questions about the failing case, not about style.
 
-By contributing, you agree that your contribution is licensed under the Apache License 2.0.
+By contributing, you agree to the [contributor agreement](CLA.md). The project is distributed under the Apache License 2.0.
