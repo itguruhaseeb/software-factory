@@ -168,6 +168,7 @@ class Runner:
             if not F.next_failing(feats, len(feats), cfg.max_tries):
                 break   # what is left is out of tries: a person has to look
             self.store.event(rid, "step", "The harness found problems. The failing features go back to a builder.")
+        self._evidence(rid, repo, cfg)
         feats = F.load(repo)
         done = sum(f.passes for f in feats)
         if done == len(feats):
@@ -175,3 +176,24 @@ class Runner:
         else:
             self.store.set(rid, status="needs_attention",
                            note=f"{done} of {len(feats)} features pass. The rest need a person.")
+
+    def _evidence(self, rid: int, repo: Path, cfg: Config) -> None:
+        """Screenshots of the running app and the guide. A failure here never fails the build."""
+        from .. import evidence
+
+        try:
+            self.store.event(rid, "step", "The harness is taking screenshots of the running app.")
+            shots = evidence.screenshots(repo, cfg)
+            ok = [p for p in shots["pages"] if p["ok"]]
+            if shots["skipped"]:
+                self.store.event(rid, "step", f"No screenshots: {shots['skipped']}")
+            else:
+                self.store.event(rid, "step", f"{len(ok)} of {len(shots['pages'])} pages photographed.")
+                for p in shots["pages"]:
+                    if not p["ok"]:
+                        self.store.event(rid, "log", f"{p['page']}: {p['error']}")
+            req = self.store.get(rid)
+            evidence.guide(repo, cfg, f"{req['title']}\n\n{req['body']}")
+            self.store.event(rid, "step", "The harness wrote a guide to what was built.")
+        except Exception as e:  # noqa: BLE001 - evidence is extra; the build result stands without it
+            self.store.event(rid, "error", f"The evidence step failed: {type(e).__name__}: {e}")

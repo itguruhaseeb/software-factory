@@ -99,6 +99,9 @@ def demo(target: Path | None = None, clean: bool = False) -> int:
     if clean:
         shutil.rmtree(repo, ignore_errors=True)
         return 0 if ok else 1
+    from . import evidence
+    shots = evidence.screenshots(repo, cfg)
+    evidence.guide(repo, cfg, REQUEST)
     report = write_report(repo)
     _say()
     _say("Look around:")
@@ -106,6 +109,11 @@ def demo(target: Path | None = None, clean: bool = False) -> int:
     _say(f"  {audit}   every tool call, with the blocked ones")
     _say(f"  {repo / '.factory' / 'gate.jsonl'}   every gate run")
     _say(f"  {report}   a one-page report (open it in a browser)")
+    _say(f"  {evidence.evidence_dir(repo) / 'GUIDE.md'}   a guide to what was built, from the plan and the runs")
+    if shots["skipped"]:
+        _say(f"  (no screenshots: {shots['skipped']})")
+    else:
+        _say(f"  {evidence.evidence_dir(repo) / 'screens'}   screenshots of the running app")
     _say(f"  cd {repo} && git log --oneline --graph")
     _say()
     _say("Next: set up your own repository with `factory init`, then `factory doctor`.")

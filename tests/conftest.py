@@ -14,6 +14,8 @@ from factory.orchestrator import run
 
 # the sample project calls python3: make that the interpreter running the tests
 os.environ["PATH"] = str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")
+# screenshots use a stand-in browser, so the tests never need Chrome and never open a real one
+os.environ["FACTORY_BROWSER"] = f"{sys.executable} {Path(__file__).parent / 'fake_browser.py'}"
 
 
 def git(repo: Path, *args: str) -> str:

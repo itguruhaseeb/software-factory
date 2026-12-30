@@ -31,6 +31,7 @@ The app listens on this machine only. Use `--host 0.0.0.0` only behind your own 
 4. **Build.** Builders work in parallel under the guard. The gate runs the tests and a read-only inspector checks the done rules.
 5. **Fix loop.** A feature that fails goes back to a builder with the reason, up to `max_tries`.
 6. **Harness report.** For each feature: what was tested, a confidence level, and the checks behind it.
+7. **Screenshots and guide.** The harness starts the built app, photographs its pages, and writes a guide to what was built.
 
 ## The confidence level
 
@@ -48,7 +49,22 @@ Each feature gets a score from 0 to 100. Every point comes from a fact the facto
 
 85 or more is high, 60 to 84 is medium, below 60 is low. The report lists each check next to the score.
 
-Not in phase 1 yet: screenshots of the running app and generated user docs.
+## Screenshots and the guide
+
+After the build, the harness starts the app and opens each page in a headless browser. Set it up in `factory.toml`:
+
+```toml
+[factory]
+app_command = "./init.sh serve"          # starts the built app in the workspace
+app_url = "http://127.0.0.1:8000"        # where it answers; this machine only
+screenshot_pages = ["/", "/reports"]     # one picture per path
+```
+
+The machine needs Chrome, Chromium or Edge, or a command in `FACTORY_BROWSER`. `FACTORY_BROWSER=off` turns screenshots off. With no `app_command` or no browser, the report says why there are no pictures. The app is stopped after the last picture, and what it printed is in `.factory/evidence/app.log`.
+
+The guide is written from the plan, the test runs and the screenshots. For each feature it lists the done rules as "how to check it", what the factory checked, the confidence level, and what is still open. No model writes it, so every line traces to a record. Read it on the request page, or as `.factory/evidence/GUIDE.md`.
+
+Without the web app, `factory evidence` does the same in any workspace. `factory demo` does it for the sample project, which has a one-page app on port 8765.
 
 ## Limits of phase 1
 
