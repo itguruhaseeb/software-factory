@@ -65,7 +65,10 @@ class FakeGitHub:
         if path.startswith("pulls/7/commits"):
             return [commit("a", "nilay", "n@x.dev", "Fix\n\nSigned-off-by: Nilay <n@x.dev>")]
         if path == "pulls/7":
-            return {"head": {"sha": "f" * 40}}
+            return {"state": "open", "head": {"sha": "f" * 40}}
+        if path.startswith("pulls?"):   # lookup by branch, for a pull request from a fork
+            self.lookups = getattr(self, "lookups", []) + [path]
+            return [{"number": 7}] if "head=nilay%3Afix" in path else []
         if path.startswith("contents/signatures.json"):
             if method == "PUT":
                 import base64, json
@@ -141,4 +144,30 @@ def test_a_new_contributor_is_asked_then_signs_by_comment(monkeypatch, tmp_path)
 def test_a_comment_on_a_plain_issue_is_ignored(monkeypatch, tmp_path):
     fake = FakeGitHub()
     assert run(monkeypatch, tmp_path, fake, {"issue": {"number": 7}, "comment": {"body": cc.SIGN_LINE}}) == 0
+    assert fake.statuses == [] and fake.comments == []
+
+
+def test_a_finished_dco_run_sets_the_status_on_its_pull_request(monkeypatch, tmp_path):
+    fake = FakeGitHub()
+    same_repo = {"workflow_run": {"head_sha": "f" * 40, "pull_requests": [{"number": 7}]}}
+    run(monkeypatch, tmp_path, fake, same_repo)
+    assert fake.statuses[-1]["state"] == "failure" and "@nilay" in fake.comments[0]["body"]
+
+
+def test_a_pull_request_from_a_fork_is_found_by_its_branch(monkeypatch, tmp_path):
+    fake = FakeGitHub()
+    fork = {"workflow_run": {"head_sha": "f" * 40, "pull_requests": [], "head_branch": "fix",
+                             "head_repository": {"owner": {"login": "nilay"}}}}
+    run(monkeypatch, tmp_path, fake, fork)
+    assert fake.lookups == ["pulls?state=open&head=nilay%3Afix"]
+    assert fake.statuses[-1]["context"] == "cla/signed"
+
+
+def test_a_run_for_an_old_commit_or_no_pull_request_changes_nothing(monkeypatch, tmp_path):
+    fake = FakeGitHub()
+    old = {"workflow_run": {"head_sha": "0" * 40, "pull_requests": [{"number": 7}]}}
+    assert run(monkeypatch, tmp_path, fake, old) == 0
+    push = {"workflow_run": {"head_sha": "f" * 40, "pull_requests": [], "head_branch": "main",
+                             "head_repository": {"owner": {"login": "o"}}}}
+    assert run(monkeypatch, tmp_path, fake, push) == 0
     assert fake.statuses == [] and fake.comments == []
