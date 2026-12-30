@@ -4,15 +4,18 @@ from __future__ import annotations
 import html
 import json
 import re
+import threading
+from http.cookies import SimpleCookie
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote
 
 from .. import __version__
 from .. import features as F
 from ..evidence import SHOT_NAME, evidence_dir, load_guide
 from .harness import report
+from .auth import CAN_DECIDE, COOKIE, SESSION_DAYS, Users
 from .intake import Settings, Slack, token_ok
 from .jobs import Runner, Workspaces
 from .store import Store
@@ -35,6 +38,16 @@ class App:
         self.runner = Runner(self.store, self.spaces)
         self.settings = settings or Settings()
         self.slack = Slack(self, self.settings, post=slack_post, post_url=slack_post_url, background=background)
+        self.users = Users(data)
+        self._now = threading.local()   # who is signed in, for the request this thread is serving
+
+    def user(self) -> dict | None:
+        return getattr(self._now, "user", None)
+
+    def can_decide(self) -> bool:
+        """Approvers and admins decide. With no accounts yet, sign-in is off and anyone may."""
+        u = self.user()
+        return (u is not None and u["role"] in CAN_DECIDE) or not self.users.any()
 
     # ---------------------------------------------------------------- pages
 
@@ -75,7 +88,9 @@ class App:
     def new_request(self, form: dict) -> int:
         kind = form.get("kind", "web")
         source = kind if kind in ("web", "ticket", "meeting notes") else "web"
-        return self.add_request(form.get("title", ""), form.get("body", ""), source, form.get("requester", ""))
+        u = self.user()
+        return self.add_request(form.get("title", ""), form.get("body", ""), source,
+                                u["name"] if u else form.get("requester", ""))
 
     def apply_decision(self, rid: int, decision: str, who: str, note: str = "") -> bool:
         """Approve or reject a plan that waits. True if this call made the decision."""
@@ -95,8 +110,12 @@ class App:
                 return True
         return False
 
-    def decide(self, rid: int, form: dict) -> None:
-        self.apply_decision(rid, form.get("decision", ""), form.get("who", ""), form.get("note", ""))
+    def decide(self, rid: int, form: dict) -> bool:
+        if not self.can_decide():
+            return False
+        u = self.user()
+        self.apply_decision(rid, form.get("decision", ""), u["name"] if u else form.get("who", ""), form.get("note", ""))
+        return True
 
     def api(self, rid: int, after: int) -> dict | None:
         r = self.store.get(rid)
@@ -147,8 +166,73 @@ def handler(app: App):
         def _json(self, code: int, data: dict) -> None:
             self._send(code, json.dumps(data).encode(), "application/json")
 
+        # ------------------------------------------------------------ who is asking
+
+        def _who(self) -> dict | None:
+            jar = SimpleCookie()
+            try:
+                jar.load(self.headers.get("Cookie", ""))
+            except Exception:
+                return None
+            m = jar.get(COOKIE)
+            return app.users.from_cookie(m.value) if m else None
+
+        def _local(self) -> bool:
+            return self.client_address[0] in ("127.0.0.1", "::1") and not self.headers.get("X-Forwarded-For")
+
+        def _same_site(self) -> bool:
+            """A form post must come from a page of this app. Browsers send Origin (or Referer) on every post."""
+            src = self.headers.get("Origin") or self.headers.get("Referer") or ""
+            host = self.headers.get("Host", "")
+            return bool(host) and re.match(r"https?://([^/]+)", src or "") is not None and \
+                re.match(r"https?://([^/]+)", src)[1] == host
+
+        def _session(self, user: dict | None) -> None:
+            secure = "; Secure" if app.settings.base_url.startswith("https://") or \
+                self.headers.get("X-Forwarded-Proto") == "https" else ""
+            if user:
+                value, age = app.users.cookie(user), SESSION_DAYS * 86400
+            else:
+                value, age = "", 0
+            self.send_header("Set-Cookie", f"{COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}")
+
+        def _signed_in(self, user: dict, to: str) -> None:
+            self.send_response(HTTPStatus.SEE_OTHER)
+            self._session(user)
+            self.send_header("Location", to if to.startswith("/") and not to.startswith("//") else "/")
+            self.end_headers()
+
+        def _gate(self, path: str) -> bool:
+            """Set who is signed in. True if the request may go on; if not, the answer is already sent."""
+            app._now.user = self._who()
+            if path in ("/login", "/setup", "/healthz", "/api/requests") or path.startswith("/integrations/slack/"):
+                return True
+            if app.user() or not app.users.any():
+                return True
+            if self.command == "GET":
+                self.send_response(HTTPStatus.SEE_OTHER)
+                self.send_header("Location", "/login" + ("" if path == "/" else "?next=" + quote(self.path)))
+                self.end_headers()
+            else:
+                self._send(401, page("Sign in", '<p>Sign in first. <a href="/login">Sign in</a></p>'))
+            return False
+
         def do_GET(self) -> None:
             path, _, query = self.path.partition("?")
+            if not self._gate(path):
+                return
+            if path == "/login":
+                if not app.users.any():
+                    return self._redirect("/setup")
+                return self._send(200, views.login(nxt=parse_qs(query).get("next", ["/"])[0]))
+            if path == "/setup":
+                if app.users.any():
+                    return self._redirect("/login")
+                return self._send(200, views.setup(local=self._local()))
+            if path == "/settings/people":
+                if not app.user() or app.user()["role"] != "admin":
+                    return self._send(403, page("Admins only", "<p>Only an admin can manage people.</p>"))
+                return self._send(200, views.people(app))
             if path == "/":
                 return self._send(200, app.home())
             pages = {"/requests/new": lambda: views.new_request(app), "/agents": lambda: views.agents_page(app),
@@ -184,6 +268,53 @@ def handler(app: App):
 
         def do_POST(self) -> None:
             path = self.path.partition("?")[0]
+            if not self._gate(path):
+                return
+            browser = not (path == "/api/requests" or path.startswith("/integrations/slack/"))
+            if browser and not self._same_site():
+                return self._send(403, page("Refused", "<p>This form did not come from a page of this app.</p>"))
+            if path == "/login":
+                form = self._form()
+                user = app.users.sign_in(form.get("email", ""), form.get("password", ""))
+                if not user:
+                    err = ("Too many tries. Wait five minutes, then try again." if app.users.locked(form.get("email", ""))
+                           else "That email and password do not match an account.")
+                    return self._send(401, views.login(err, form.get("email", ""), form.get("next", "/")))
+                return self._signed_in(user, form.get("next", "/"))
+            if path == "/logout":
+                self.send_response(HTTPStatus.SEE_OTHER)
+                self._session(None)
+                self.send_header("Location", "/login")
+                return self.end_headers()
+            if path == "/setup":
+                if app.users.any():
+                    return self._redirect("/login")
+                if not self._local():
+                    return self._send(403, views.setup(local=False))
+                form = self._form()
+                try:
+                    uid = app.users.add(form.get("email", ""), form.get("name", ""), "admin", form.get("password", ""))
+                except ValueError as err:
+                    return self._send(400, views.setup(str(err), form))
+                return self._signed_in(app.users.get(uid), "/")
+            if path == "/settings/people" or path.startswith("/settings/people/"):
+                if not app.user() or app.user()["role"] != "admin":
+                    return self._send(403, page("Admins only", "<p>Only an admin can manage people.</p>"))
+                form = self._form()
+                try:
+                    m = re.fullmatch(r"/settings/people/(\d+)", path)
+                    if not m:
+                        app.users.add(form.get("email", ""), form.get("name", ""), form.get("role", ""),
+                                      form.get("password", ""))
+                    elif form.get("action") == "role":
+                        app.users.set_role(int(m[1]), form.get("role", ""))
+                    elif form.get("action") == "password":
+                        app.users.set_password(int(m[1]), form.get("password", ""))
+                    elif form.get("action") == "remove":
+                        app.users.remove(int(m[1]))
+                except ValueError as err:
+                    return self._send(400, views.people(app, str(err), form if not m else None))
+                return self._redirect("/settings/people")
             if path == "/api/requests":
                 if not app.settings.api_token:
                     return self._json(404, {"error": "the JSON intake is off; set FACTORY_API_TOKEN"})
@@ -228,7 +359,9 @@ def handler(app: App):
                 return self._redirect(f"/requests/{rid}")
             m = re.fullmatch(r"/requests/(\d+)/decide", path)
             if m:
-                app.decide(int(m[1]), self._form())
+                if not app.decide(int(m[1]), self._form()):
+                    return self._send(403, page("Approvers only", "<p>Only an approver or an admin can approve or reject "
+                                                "a plan.</p>"))
                 return self._redirect(f"/requests/{m[1]}")
             self._send(404, page("Not found", "<p>No such page.</p>"))
 
@@ -242,6 +375,9 @@ def serve(data: Path, source: Path | None, host: str = "127.0.0.1", port: int = 
     httpd = ThreadingHTTPServer((host, port), handler(app))
     mode = "demo mode (scripted agents, sample project)" if source is None else f"project {source}"
     print(f"Software Factory is running at http://{host}:{port}  ({mode}). Data: {data}", flush=True)
+    if not app.users.any():
+        print(f"Sign-in is off until you create the admin account: open http://127.0.0.1:{port}/setup on this machine.",
+              flush=True)
     on = [name for name, flag in (("Slack", app.slack.enabled), ("JSON API", bool(settings.api_token))) if flag]
     print("Intake: browser" + "".join(f", {n}" for n in on) + ". See docs/integrations.md to add more.", flush=True)
     if app.slack.enabled and not settings.slack_bot_token:

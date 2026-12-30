@@ -21,7 +21,34 @@ factory serve --project /path/to/your/repo
 
 The repository needs what `factory doctor` checks for: a `factory.toml`, a committed test command, and an `ANTHROPIC_API_KEY` for real agents. Each request gets its own copy of the repository under `--data` (default `.factory-web`), so requests never touch each other's files or your working copy.
 
-The app listens on this machine only. Use `--host 0.0.0.0` only behind your own sign-in proxy: phase 1 has no accounts.
+The app listens on this machine only. To open it to your team, first turn on sign-in (below), then use `--host 0.0.0.0` behind a proxy that serves HTTPS.
+
+## People and sign-in
+
+Until the first account exists, the app is open to anyone who can reach it, and every page says so. To turn on sign-in, open `/setup` on the machine that runs the factory and create the admin account. That page works only from this machine, so nobody else can claim it first.
+
+After that, every page needs a signed-in person. The admin adds the rest of the team in **Settings > People**:
+
+| Role | Can |
+|---|---|
+| Requester | Send requests and follow every request, plan and report. |
+| Approver | Also approve or reject plans. Nothing is built without this. |
+| Admin | Also add people, set roles and passwords. |
+
+The name on a request and on a decision comes from the account, not from the form. Slack keeps its own list of approvers (`SLACK_APPROVERS`) and the JSON API keeps its token.
+
+How it is kept safe:
+
+- Passwords are stored as PBKDF2-SHA256 hashes (310,000 rounds), at least 10 characters.
+- A session is an HttpOnly, SameSite=Lax cookie, signed with a key in the data folder (`session.key`, readable by its owner only). It lasts 7 days. It is marked Secure when `FACTORY_BASE_URL` starts with `https://` or the proxy sends `X-Forwarded-Proto: https`.
+- A change of role or password, or removing a person, ends that person's sessions at once.
+- Five wrong passwords for one email lock it for five minutes.
+- A form post must come from a page of the app (its `Origin` or `Referer` must match the host), so another site cannot send one in a signed-in person's name.
+- There must always be at least one admin.
+
+![Settings > People](img/people.png)
+
+Single sign-on (SAML or OIDC) is next on the plan.
 
 ## The pages
 
@@ -34,7 +61,7 @@ The app listens on this machine only. Use `--host 0.0.0.0` only behind your own 
 - **Agents.** Which agents are running on which request, what each one did last, and every action the guard stopped, with the reason.
 - **Integrations.** The Slack and JSON endpoints, whether each is on, and how to turn it on.
 - **Get started.** Eight setup steps and how the factory works.
-- **Settings.** What `factory.toml` says, and where the app keeps its data.
+- **Settings.** What `factory.toml` says, where the app keeps its data, and **People**, where an admin adds the team and sets roles.
 
 ![A plan waiting for review](img/plan-review.png)
 

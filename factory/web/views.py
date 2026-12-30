@@ -11,7 +11,8 @@ from .. import features as F
 from ..evidence import load_guide
 from ..report import _jsonl
 from .harness import report
-from .ui import (ACTIVE, LABELS, SOURCES, ago, badge, e, empty, icon, progress, ring, shell, stepper)
+from .auth import ROLES
+from .ui import (ACTIVE, bare, LABELS, SOURCES, ago, badge, e, empty, icon, progress, ring, shell, stepper)
 
 ROLE_LABEL = {"planner": "Planner", "builder": "Builder", "inspector": "Inspector", "gate": "Gate"}
 
@@ -86,7 +87,12 @@ def _mode(app) -> str:
 
 
 def _shell(app, title: str, body: str, active: str, subtitle: str = "", actions: str = "") -> bytes:
-    return shell(title, body, active, subtitle, actions, review_count=_count(app, ("plan_ready",)), mode=_mode(app))
+    banner = ""
+    if not app.users.any():
+        banner = ('<div class=banner>⚠ <div>Sign-in is off: anyone who can open this page can send and approve requests. '
+                  '<a href="/setup">Create the admin account</a> to turn it on.</div></div>')
+    return shell(title, body, active, subtitle, actions, review_count=_count(app, ("plan_ready",)), mode=_mode(app),
+                 user=app.user(), banner=banner)
 
 
 def _who(r: dict) -> str:
@@ -210,6 +216,9 @@ KINDS = [("web", "Describe it", "A few sentences in plain words."),
 
 def new_request(app, error: str = "", form: dict | None = None) -> bytes:
     form = form or {}
+    me = app.user()
+    name_field = "" if me else (f'<label for=who>Your name <span class=hint>· optional</span></label><input id=who '
+                                f'name=requester maxlength=100 value="{e(form.get("requester", ""))}">')
     kind = form.get("kind", "web")
     choice = "".join(f'<label><input type=radio name=kind value="{e(k)}"{" checked" if k == kind else ""}>{e(t)}<span>{e(s)}</span></label>'
                      for k, t, s in KINDS)
@@ -220,7 +229,7 @@ The factory writes a plan, a person approves it, and agents build and test it.</
 <label for=title>Title</label><input id=title name=title required maxlength=200 value="{e(form.get('title', ''))}"
 placeholder="Expense tracker totals"><label for=body>What it should do <span class=hint>· or paste the ticket or the notes</span></label>
 <textarea id=body name=body required placeholder="Show totals for each category, entries between two days, and the largest categories.">{e(form.get('body', ''))}</textarea>
-<label for=who>Your name <span class=hint>· optional</span></label><input id=who name=requester maxlength=100 value="{e(form.get('requester', ''))}">
+{name_field}
 <p style="margin:18px 0 0"><button class="btn lg">Send request</button></p></form></div>
 <div><div class=card><h2>What makes a good request</h2><ul class="small muted" style="padding-left:18px;margin:8px 0 0">
 <li>Say who uses it and what they need to see or do.</li><li>Name the edge cases you care about, such as empty lists or dates.</li>
@@ -246,7 +255,7 @@ def detail(app, rid: int) -> bytes | None:
             + (f'<p class=muted style="margin:10px 0 0">{e(r["note"])}</p>' if r["note"] else "") + "</div>")
     main, side = [], []
     if r["status"] == "plan_ready":
-        main.append(_approve(r, feats))
+        main.append(_approve(app, r, feats))
     elif feats:
         main.append(_plan(r, feats))
     if rs:
@@ -273,15 +282,22 @@ def detail(app, rid: int) -> bytes | None:
     return _shell(app, r["title"], body + live, "/requests", f"Request #{rid}", actions)
 
 
-def _approve(r: dict, feats) -> str:
+def _approve(app, r: dict, feats) -> str:
+    user = app.user()
+    if user and not app.can_decide():
+        form = (f'<div class=banner style="margin:14px 0 0">Waiting for an approver. You can read the plan; an approver or '
+                f'an admin decides.</div>')
+    else:
+        who = "" if user else '<input name=who placeholder="Your name">'
+        cols = "1fr 2fr" if who else "1fr"
+        form = (f'<form method=post action=/requests/{r["id"]}/decide><div class="grid" style="grid-template-columns:{cols};gap:10px">'
+                f'{who}<input name=note placeholder="Note for the team (optional)"></div>'
+                f'<div class=row style="margin-top:12px"><button class="btn lg" name=decision value=approve>Approve and build</button>'
+                f'<button class="btn bad" name=decision value=reject>Reject</button><span class="small muted">Approving starts '
+                f'the agents. Rejecting keeps the request for the record.</span></div></form>')
     return (f'<div class=card style="border-color:#c4b5fd;box-shadow:0 0 0 3px #ede9fe"><h2>The plan: {len(feats)} features. '
             f'Plan ready for review</h2><p class=lede>Read what will be built. Each feature is done only when its rules hold '
-            f'and its tests pass. Nothing is built until you approve.</p>{_features(feats, show_state=False)}'
-            f'<form method=post action=/requests/{r["id"]}/decide><div class="grid" style="grid-template-columns:1fr 2fr;gap:10px">'
-            f'<input name=who placeholder="Your name"><input name=note placeholder="Note for the team (optional)"></div>'
-            f'<div class=row style="margin-top:12px"><button class="btn lg" name=decision value=approve>Approve and build</button>'
-            f'<button class="btn bad" name=decision value=reject>Reject</button><span class="small muted">Approving starts '
-            f'the agents. Rejecting keeps the request for the record.</span></div></form></div>')
+            f'and its tests pass. Nothing is built until it is approved.</p>{_features(feats, show_state=False)}{form}</div>')
 
 
 def _plan(r: dict, feats) -> str:
@@ -555,6 +571,73 @@ def settings_page(app) -> bytes:
             + (f'<p class=no>{e(err)}</p>' if err else "") + f'<table>{rows}</table></div><div><div class=card><h2>This installation</h2>'
             f'<dl class=kv><dt>Mode</dt><dd>{e(_mode(app))}</dd><dt>Data folder</dt><dd class=mono>{e(app.store_path)}</dd>'
             f'<dt>Slack</dt><dd>{"On" if app.slack.enabled else "Off"}</dd><dt>API</dt><dd>{"On" if app.settings.api_token else "Off"}'
-            f'</dd></dl></div><div class=card><h2>Help</h2><p class="small muted">Run <code>factory doctor</code> in the project to '
+            f'</dd></dl></div><div class=card><h2>People and sign-in</h2><p class="small muted">' + (
+            f'{len(app.users.all())} people can sign in. <a href="/settings/people">Manage people</a>' if app.users.any()
+            else 'Sign-in is off. <a href="/setup">Create the admin account</a> on this machine to turn it on.')
+            + f'</p></div><div class=card><h2>Help</h2><p class="small muted">Run <code>factory doctor</code> in the project to '
             f'check the setup. Docs: docs/web.md, docs/integrations.md, docs/deploy.md.</p></div></div></div>')
     return _shell(app, "Settings", body, "/settings", "How this factory builds and tests.")
+
+
+# ---------------------------------------------------------------- sign-in and people
+
+def _field(label, name, kind="text", value="", extra=""):
+    return f'<label for={name}>{label}</label><input id={name} name={name} type={kind} value="{e(value)}" {extra}>'
+
+
+def login(err: str = "", email: str = "", nxt: str = "/") -> bytes:
+    msg = f'<p class=no>{e(err)}</p>' if err else ""
+    return bare("Sign in", f'<h1>Sign in</h1><p class="small muted">Use the account your admin made for you.</p>{msg}'
+                f'<form method=post action=/login><input type=hidden name=next value="{e(nxt)}">'
+                + _field("Email", "email", "email", email, "required autofocus autocomplete=username")
+                + _field("Password", "password", "password", "", "required autocomplete=current-password")
+                + '<button class="btn lg">Sign in</button></form>')
+
+
+def setup(err: str = "", form: dict | None = None, local: bool = True) -> bytes:
+    if not local:
+        return bare("Set up", '<h1>Finish setup on the server</h1><p class="small muted">The first account can be made only '
+                    'from the machine that runs the factory. Open this page there, at http://127.0.0.1 and the port it '
+                    'runs on.</p>')
+    form = form or {}
+    msg = f'<p class=no>{e(err)}</p>' if err else ""
+    return bare("Set up", f'<h1>Create the admin account</h1><p class="small muted">After this, everyone signs in, and only '
+                f'approvers and admins can approve a plan. You add the rest of the team in Settings.</p>{msg}'
+                f'<form method=post action=/setup>'
+                + _field("Your name", "name", "text", form.get("name", ""), "required maxlength=100 autofocus")
+                + _field("Email", "email", "email", form.get("email", ""), "required autocomplete=username")
+                + _field("Password <span class=hint>· at least 10 characters</span>", "password", "password", "",
+                         "required minlength=10 autocomplete=new-password")
+                + '<button class="btn lg">Create account and sign in</button></form>')
+
+
+def people(app, err: str = "", form: dict | None = None) -> bytes:
+    form = form or {}
+    me = app.user()
+    opts = lambda cur: "".join(f'<option value={k} {"selected" if k == cur else ""}>{v}</option>' for k, v in ROLES.items())
+    rows = []
+    for u in app.users.all():
+        you = ' <span class="badge muted">You</span>' if me and u["id"] == me["id"] else ""
+        rows.append(f'<tr><td><div class=t>{e(u["name"])}{you}</div><div class="small muted">{e(u["email"])}</div></td>'
+                    f'<td><form method=post action=/settings/people/{u["id"]} class=row><select name=role>{opts(u["role"])}'
+                    f'</select><button class="btn ghost" name=action value=role>Save</button></form></td>'
+                    f'<td><form method=post action=/settings/people/{u["id"]} class=row><input name=password type=password '
+                    f'placeholder="New password" minlength=10 autocomplete=new-password><button class="btn ghost" name=action '
+                    f'value=password>Set</button></form></td><td><form method=post action=/settings/people/{u["id"]}>'
+                    f'<button class="btn bad" name=action value=remove>Remove</button></form></td></tr>')
+    msg = f'<p class=no>{e(err)}</p>' if err else ""
+    add = (f'<div class=card><h2>Add a person</h2><p class=lede>Give them the password by a channel you trust. They can '
+           f'sign in at once.</p>{msg}<form method=post action=/settings/people><div class="grid" '
+           f'style="grid-template-columns:1fr 1fr;gap:10px">'
+           + "<div>" + _field("Name", "name", "text", form.get("name", ""), "required maxlength=100") + "</div>"
+           + "<div>" + _field("Email", "email", "email", form.get("email", ""), "required") + "</div>"
+           + "<div>" + _field("Password", "password", "password", "", "required minlength=10 autocomplete=new-password") + "</div>"
+           + f'<div><label for=role>Role</label><select id=role name=role>{opts(form.get("role", "requester"))}</select></div>'
+           f'</div><button class="btn" style="margin-top:14px">Add</button></form></div>')
+    roles = ('<div class=card><h2>What each role can do</h2><dl class=kv><dt>Requester</dt><dd>Sends requests and follows '
+             'every request, plan and report.</dd><dt>Approver</dt><dd>Also approves or rejects plans. Nothing is built '
+             'without this.</dd><dt>Admin</dt><dd>Also adds people and sets roles.</dd></dl></div>')
+    body = (f'<div class=card><h2>People</h2><p class=lede>Everyone who can sign in. A change of role or password signs '
+            f'that person out.</p><table><tr><th>Person</th><th>Role</th><th>Password</th><th></th></tr>{"".join(rows)}'
+            f'</table></div><div class="grid g2">{add}{roles}</div>')
+    return _shell(app, "People", body, "/settings", "Who can send, approve and manage.")

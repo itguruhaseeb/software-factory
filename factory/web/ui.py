@@ -21,6 +21,22 @@ ACTIVE = ("new", "planning", "approved", "building")
 SOURCES = {"web": "Web", "slack": "Slack", "api": "API", "ticket": "Ticket", "meeting notes": "Meeting notes"}
 
 CSS = """
+td form.row{flex-wrap:nowrap}
+
+.me+.foot{margin-top:0}.me{display:flex;align-items:center;gap:10px;margin:auto 0 8px;padding:10px;border-radius:10px;background:#ffffff0d}
+.me .av2{width:30px;height:30px;border-radius:50%;background:#6366f1;color:#fff;display:grid;place-items:center;font-weight:600;flex:none}
+.me .t{color:#e2e8f0;font-size:13px;font-weight:600}.me .r{color:#94a3b8;font-size:11px}
+.me form{margin-left:auto}.me .out{background:none;border:0;color:#94a3b8;font-size:12px;cursor:pointer;padding:4px}
+.me .out:hover{color:#fff}
+body.auth{background:linear-gradient(160deg,#0f172a,#1e1b4b);min-height:100vh;display:grid;place-items:center;padding:24px}
+.authbox{background:#fff;border-radius:16px;padding:32px;width:100%;max-width:400px;box-shadow:0 20px 50px #0006}
+.logo2{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;margin-bottom:22px}
+.logo2 i{font-style:normal;width:32px;height:32px;border-radius:8px;background:linear-gradient(135deg,#6366f1,#06b6d4);color:#fff;display:grid;place-items:center}
+.authbox h1{font-size:20px;margin:0 0 6px}.authbox label{display:block;margin:14px 0 6px;font-weight:500;font-size:13px}
+.authbox input{width:100%}.authbox .btn{width:100%;justify-content:center;margin-top:18px}
+.banner{display:flex;gap:12px;align-items:center;background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:12px;padding:12px 16px;margin-bottom:16px;font-size:14px}
+.banner a{font-weight:600;color:#92400e}
+
 :root{--bg:#f6f7f9;--panel:#fff;--ink:#0f172a;--ink2:#475569;--ink3:#94a3b8;--line:#e2e8f0;--line2:#f1f5f9;
 --brand:#4f46e5;--brand2:#eef2ff;--good:#15803d;--good2:#dcfce7;--warn:#b45309;--warn2:#fef3c7;--bad:#b91c1c;--bad2:#fee2e2;
 --info:#1d4ed8;--info2:#dbeafe;--ask:#7c3aed;--ask2:#ede9fe;--side:#0f172a;--side2:#1e293b;--sideink:#cbd5e1;
@@ -196,7 +212,7 @@ NAV2 = [("Integrations", "/integrations", "plug"), ("Get started", "/welcome", "
 
 
 def shell(title: str, body: str, active: str = "", subtitle: str = "", actions: str = "",
-          review_count: int = 0, mode: str = "") -> bytes:
+          review_count: int = 0, mode: str = "", user: dict | None = None, banner: str = "") -> bytes:
     def link(label, href, ico):
         n = f'<span class="n">{review_count}</span>' if href == "/requests" and review_count else ""
         return f'<a href="{href}" class="{"on" if href == active else ""}">{icon(ico)}{e(label)}{n}</a>'
@@ -205,9 +221,26 @@ def shell(title: str, body: str, active: str = "", subtitle: str = "", actions: 
     return (f"<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport "
             f"content='width=device-width,initial-scale=1'><title>{e(title)} · Software Factory</title>"
             f"<style>{CSS}</style></head><body><div class=app><aside class=side><div class=logo><i>⚙</i>Software Factory</div>"
-            f"<nav class=nav>{nav}</nav><div class=foot>{e(mode)}<br>Self-hosted · v{e(__version__)}</div></aside>"
+            f"<nav class=nav>{nav}</nav>{_me(user)}<div class=foot>{e(mode)}<br>Self-hosted · v{e(__version__)}</div></aside>"
             f"<div class=main><div class=top><div><h1>{e(title)}</h1>{sub}</div><div class=act>{actions}</div></div>"
-            f"<div class=wrap>{body}</div></div></div></body></html>").encode()
+            f"<div class=wrap>{banner}{body}</div></div></div></body></html>").encode()
+
+
+def _me(user: dict | None) -> str:
+    if not user:
+        return ""
+    return (f'<div class=me><div class=av2>{e(user["name"][:1].upper())}</div><div><div class=t>{e(user["name"])}</div>'
+            f'<div class=r>{e(user["role"].title())}</div></div><form method=post action=/logout><button title="Sign out" '
+            f'class=out>Sign out</button></form></div>')
+
+
+def bare(title: str, body: str) -> bytes:
+    """A page with no sidebar, for signing in and first-run setup."""
+    return (f"<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport "
+            f"content='width=device-width,initial-scale=1'><title>{e(title)} · Software Factory</title>"
+            f"<style>{CSS}</style></head><body class=auth><div class=authbox><div class=logo2><i>⚙</i>Software Factory</div>"
+            f"{body}<div class=\"small muted\" style=\"margin-top:18px;text-align:center\">Self-hosted · v{e(__version__)}</div>"
+            f"</div></body></html>").encode()
 
 
 def empty(big: str, title: str, text: str, action: str = "") -> str:

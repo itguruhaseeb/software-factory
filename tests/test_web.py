@@ -33,11 +33,16 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def post(url: str, form: dict) -> tuple[int, str]:
+def origin(url: str) -> str:
+    return "/".join(url.split("/")[:3])
+
+
+def post(url: str, form: dict, headers: dict | None = None) -> tuple[int, str]:
     data = urllib.parse.urlencode(form).encode()
     opener = urllib.request.build_opener(NoRedirect)
     try:
-        r = opener.open(urllib.request.Request(url, data=data, method="POST"))
+        r = opener.open(urllib.request.Request(url, data=data, method="POST",
+                                               headers={"Origin": origin(url), **(headers or {})}))
         return r.status, r.headers.get("Location", "")
     except urllib.error.HTTPError as err:
         return err.code, err.headers.get("Location", "")
@@ -160,7 +165,8 @@ def test_every_page_of_the_app_opens(site):
 def test_a_bad_request_keeps_what_was_typed(site):
     _, base = site
     try:
-        urllib.request.urlopen(urllib.request.Request(base + "/requests", data=b"title=&body=Keep+me&kind=ticket", method="POST"))
+        urllib.request.urlopen(urllib.request.Request(base + "/requests", data=b"title=&body=Keep+me&kind=ticket", method="POST",
+                                                      headers={"Origin": base}))
         raise AssertionError("accepted")
     except urllib.error.HTTPError as err:
         page = err.read().decode()
