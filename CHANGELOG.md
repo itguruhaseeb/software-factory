@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+The factory becomes a self-hosted product: a web app with sign-in and roles, requests from Slack, tickets and meeting notes, and a harness report with screenshots and a guide.
+
 ### Added
 
 - Sign-in and roles in the web app. The first account is made at `/setup`, from the machine that runs the factory only. After that every page needs a signed-in person. Requesters send and follow requests, approvers also approve or reject plans, and admins also manage people. Passwords are PBKDF2 hashes, sessions are signed cookies that end when a role or password changes, five wrong passwords lock an email for five minutes, and a form post must come from a page of the app. Until the first account exists the app stays open, as before, and says so on every page. See `docs/web.md`.
@@ -120,7 +124,8 @@ The first release that was tested end to end as a whole line, with scripted agen
 
 - First release with the Blast Radius essay: planner, parallel builders in git worktrees, the gate, the read-only inspector, guard hooks for the Agent SDK and for Claude Code.
 
-[Unreleased]: https://github.com/itguruhaseeb/software-factory/commits/main
+[Unreleased]: https://github.com/itguruhaseeb/software-factory/compare/v0.4.0...main
+[0.4.0]: https://github.com/itguruhaseeb/software-factory/releases/tag/v0.4.0
 [0.3.2]: https://github.com/itguruhaseeb/software-factory/releases/tag/v0.3.2
 [0.3.1]: https://github.com/itguruhaseeb/software-factory/releases/tag/v0.3.1
 [0.3.0]: https://github.com/itguruhaseeb/software-factory/releases/tag/v0.3.0
