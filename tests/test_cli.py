@@ -162,8 +162,16 @@ def test_demo_runs_green(tmp_path, capsys):
 
 
 def test_packaged_hooks_match_the_ones_in_this_repository():
-    for name in ["settings.json", "hooks/guard.py", "hooks/stop_gate.py"]:
+    for name in ["hooks/guard.py", "hooks/stop_gate.py"]:
         assert (ROOT / ".claude" / name).read_text() == (ROOT / "factory" / "templates" / "claude" / name).read_text(), name
+    # One difference is on purpose: agents that work on this repository may push their own branches, so the
+    # repository's settings drop the git push deny. The guard still refuses pushes to main, force pushes and
+    # deletes, and GitHub protects main. The template that `factory init` installs keeps the deny.
+    repo = json.loads((ROOT / ".claude" / "settings.json").read_text())
+    packaged = json.loads((ROOT / "factory" / "templates" / "claude" / "settings.json").read_text())
+    assert "Bash(git push:*)" in packaged["permissions"]["deny"]
+    packaged["permissions"]["deny"].remove("Bash(git push:*)")
+    assert repo == packaged
 
 
 def test_claude_code_hook_blocks_and_allows(tmp_path):

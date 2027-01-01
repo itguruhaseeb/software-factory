@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Agents that work on this repository may push their own branches. The repository's `.claude/settings.json` no longer denies `git push`; the guard still refuses pushes to main, force pushes and branch deletes, and GitHub protects main. The settings that `factory init` installs in your project keep the deny.
+
 ### Added
 
 - Sign-in and roles in the web app. The first account is made at `/setup`, from the machine that runs the factory only. After that every page needs a signed-in person. Requesters send and follow requests, approvers also approve or reject plans, and admins also manage people. Passwords are PBKDF2 hashes, sessions are signed cookies that end when a role or password changes, five wrong passwords lock an email for five minutes, and a form post must come from a page of the app. Until the first account exists the app stays open, as before, and says so on every page. See `docs/web.md`.
