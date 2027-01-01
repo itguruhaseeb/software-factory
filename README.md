@@ -49,7 +49,7 @@ Three bad tries, three different controls: the inspector, the gate, and the diff
 
 ## Use it from the browser
 
-`factory serve` starts a web app for people who never open a terminal. Describe what you need, approve the plan the factory writes, watch the build, and read a harness report with a confidence level for each feature, screenshots of the running app and a guide to what was built. With no `--project` it runs the demo, so it needs no key. See [docs/web.md](docs/web.md).
+`factory serve` starts a web app for people who never open a terminal. Describe what you need, approve the plan the factory writes, watch the build, and read a harness report with a confidence level for each feature, screenshots of the running app and a guide to what was built. With no `--project` it runs the demo, so it needs no key. People sign in with a password or with single sign-on (OpenID Connect: Okta, Microsoft Entra ID, Google). See [docs/web.md](docs/web.md).
 
 ![The web app overview](docs/img/overview.png)
 

@@ -6,6 +6,7 @@ import os
 import re
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from .. import features as F
 from ..evidence import load_guide
@@ -571,7 +572,8 @@ def settings_page(app) -> bytes:
             + (f'<p class=no>{e(err)}</p>' if err else "") + f'<table>{rows}</table></div><div><div class=card><h2>This installation</h2>'
             f'<dl class=kv><dt>Mode</dt><dd>{e(_mode(app))}</dd><dt>Data folder</dt><dd class=mono>{e(app.store_path)}</dd>'
             f'<dt>Slack</dt><dd>{"On" if app.slack.enabled else "Off"}</dd><dt>API</dt><dd>{"On" if app.settings.api_token else "Off"}'
-            f'</dd></dl></div><div class=card><h2>People and sign-in</h2><p class="small muted">' + (
+            f'</dd><dt>Single sign-on</dt><dd>{e(app.sso.settings.issuer) if app.sso else "Off"}</dd>'
+            f'<dt>Password sign-in</dt><dd>{"On" if app.web.password_login else "Off"}</dd></dl></div><div class=card><h2>People and sign-in</h2><p class="small muted">' + (
             f'{len(app.users.all())} people can sign in. <a href="/settings/people">Manage people</a>' if app.users.any()
             else 'Sign-in is off. <a href="/setup">Create the admin account</a> on this machine to turn it on.')
             + f'</p></div><div class=card><h2>Help</h2><p class="small muted">Run <code>factory doctor</code> in the project to '
@@ -585,13 +587,19 @@ def _field(label, name, kind="text", value="", extra=""):
     return f'<label for={name}>{label}</label><input id={name} name={name} type={kind} value="{e(value)}" {extra}>'
 
 
-def login(err: str = "", email: str = "", nxt: str = "/") -> bytes:
+def login(err: str = "", email: str = "", nxt: str = "/", sso_label: str = "", password: bool = True) -> bytes:
+    """The sign-in page. With single sign-on set up, its button comes first. The password form can be off."""
     msg = f'<p class=no>{e(err)}</p>' if err else ""
-    return bare("Sign in", f'<h1>Sign in</h1><p class="small muted">Use the account your admin made for you.</p>{msg}'
-                f'<form method=post action=/login><input type=hidden name=next value="{e(nxt)}">'
-                + _field("Email", "email", "email", email, "required autofocus autocomplete=username")
-                + _field("Password", "password", "password", "", "required autocomplete=current-password")
-                + '<button class="btn lg">Sign in</button></form>')
+    sso = (f'<a class="btn lg" href="/login/sso?next={quote(nxt, safe="/")}">'
+           f'{e(sso_label)}</a>') if sso_label else ""
+    form = (f'<form method=post action=/login><input type=hidden name=next value="{e(nxt)}">'
+            + _field("Email", "email", "email", email, "required autocomplete=username" + ("" if sso else " autofocus"))
+            + _field("Password", "password", "password", "", "required autocomplete=current-password")
+            + '<button class="btn lg">Sign in</button></form>') if password else ""
+    sep = '<p class="small muted" style="text-align:center;margin:16px 0 0">or sign in with your password</p>' \
+        if sso and form else ""
+    hint = "Use your company account." if sso else "Use the account your admin made for you."
+    return bare("Sign in", f'<h1>Sign in</h1><p class="small muted">{hint}</p>{msg}{sso}{sep}{form}')
 
 
 def setup(err: str = "", form: dict | None = None, local: bool = True) -> bytes:
@@ -614,11 +622,14 @@ def setup(err: str = "", form: dict | None = None, local: bool = True) -> bytes:
 def people(app, err: str = "", form: dict | None = None) -> bytes:
     form = form or {}
     me = app.user()
+    how = lambda u: " and ".join(x for x, on in (("Password", u["has_password"]), ("Single sign-on", u["has_sso"])) if on) \
+        or ("Single sign-on" if app.sso else "No sign-in yet")
     opts = lambda cur: "".join(f'<option value={k} {"selected" if k == cur else ""}>{v}</option>' for k, v in ROLES.items())
     rows = []
     for u in app.users.all():
         you = ' <span class="badge muted">You</span>' if me and u["id"] == me["id"] else ""
         rows.append(f'<tr><td><div class=t>{e(u["name"])}{you}</div><div class="small muted">{e(u["email"])}</div></td>'
+                    f'<td class=small>{e(how(u))}</td>'
                     f'<td><form method=post action=/settings/people/{u["id"]} class=row><select name=role>{opts(u["role"])}'
                     f'</select><button class="btn ghost" name=action value=role>Save</button></form></td>'
                     f'<td><form method=post action=/settings/people/{u["id"]} class=row><input name=password type=password '
@@ -626,18 +637,22 @@ def people(app, err: str = "", form: dict | None = None) -> bytes:
                     f'value=password>Set</button></form></td><td><form method=post action=/settings/people/{u["id"]}>'
                     f'<button class="btn bad" name=action value=remove>Remove</button></form></td></tr>')
     msg = f'<p class=no>{e(err)}</p>' if err else ""
-    add = (f'<div class=card><h2>Add a person</h2><p class=lede>Give them the password by a channel you trust. They can '
-           f'sign in at once.</p>{msg}<form method=post action=/settings/people><div class="grid" '
+    lede = ("They can sign in with single sign-on at once. A password is optional." if app.sso else
+            "Give them the password by a channel you trust. They can sign in at once.")
+    add = (f'<div class=card><h2>Add a person</h2><p class=lede>{lede}</p>{msg}<form method=post action=/settings/people><div class="grid" '
            f'style="grid-template-columns:1fr 1fr;gap:10px">'
            + "<div>" + _field("Name", "name", "text", form.get("name", ""), "required maxlength=100") + "</div>"
            + "<div>" + _field("Email", "email", "email", form.get("email", ""), "required") + "</div>"
-           + "<div>" + _field("Password", "password", "password", "", "required minlength=10 autocomplete=new-password") + "</div>"
+           + "<div>" + (_field("Password <span class=hint>· leave empty for single sign-on only</span>", "password",
+                               "password", "", "minlength=10 autocomplete=new-password") if app.sso else
+                        _field("Password", "password", "password", "", "required minlength=10 autocomplete=new-password"))
+           + "</div>"
            + f'<div><label for=role>Role</label><select id=role name=role>{opts(form.get("role", "requester"))}</select></div>'
            f'</div><button class="btn" style="margin-top:14px">Add</button></form></div>')
     roles = ('<div class=card><h2>What each role can do</h2><dl class=kv><dt>Requester</dt><dd>Sends requests and follows '
              'every request, plan and report.</dd><dt>Approver</dt><dd>Also approves or rejects plans. Nothing is built '
              'without this.</dd><dt>Admin</dt><dd>Also adds people and sets roles.</dd></dl></div>')
     body = (f'<div class=card><h2>People</h2><p class=lede>Everyone who can sign in. A change of role or password signs '
-            f'that person out.</p><table><tr><th>Person</th><th>Role</th><th>Password</th><th></th></tr>{"".join(rows)}'
+            f'that person out.</p><table><tr><th>Person</th><th>Signs in with</th><th>Role</th><th>Password</th><th></th></tr>{"".join(rows)}'
             f'</table></div><div class="grid g2">{add}{roles}</div>')
     return _shell(app, "People", body, "/settings", "Who can send, approve and manage.")

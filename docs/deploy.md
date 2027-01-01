@@ -164,7 +164,7 @@ Exit codes of `factory run`: 0 every built feature passed (or there was nothing 
 
 ## Settings (`factory.toml`)
 
-All keys go under `[factory]`. A wrong type or value stops the run with a clear message. An unknown key gives a warning.
+All keys go under `[factory]`, except the sign-in settings of the web app, which go under `[web]` (below). A wrong type or value stops the run with a clear message. An unknown key gives a warning.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -193,6 +193,18 @@ All keys go under `[factory]`. A wrong type or value stops the run with a clear 
 | `gate_inputs` | `pytest.ini`, `tox.ini`, `.coveragerc`, `jest.config.*`, `vitest.config.*`, `.mocharc*`, `karma.conf.*`, `phpunit.xml`, `phpunit.xml.dist`, `.rspec` | The test setup, as globs. No agent but the planner may change one of these files once it is on the base branch. Every script that `test_command` runs, such as `init.sh`, is always part of the test setup. Your list replaces the default list |
 
 The environment variables `FACTORY_AGENT` and `FACTORY_AGENT_SCRIPT` override `agent` and `agent_script`.
+
+The web app (`factory serve`) reads its sign-in settings from `[web]` and `[web.sso]`. A wrong or unknown key stops the start. See [web.md](web.md#single-sign-on).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `web.password_login` | true | Email and password sign-in. Set false only once single sign-on works. `/setup` still works on this machine |
+| `web.sso.issuer` | unset | The OpenID Connect issuer URL. https is required |
+| `web.sso.client_id` | unset | The app's client id at the provider |
+| `web.sso.client_secret_env` | unset | The name of the environment variable that holds the client secret. The secret never goes in the file |
+| `web.sso.allowed_domains` | empty | Email domains that may sign in with single sign-on. Empty means nobody |
+| `web.sso.default_role` | `requester` | The role of a person who signs in for the first time |
+| `web.sso.button_label` | `Sign in with single sign-on` | The text on the login button |
 
 How the test setup is kept: the one who is tested must not set the test. Three checks work together.
 

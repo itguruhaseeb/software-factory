@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Single sign-on in the web app, with any OpenID Connect provider, such as Okta, Microsoft Entra ID or Google. It uses the authorization code flow with PKCE, `state` and `nonce`, and gets the person's email from the userinfo endpoint. A new person from an allowed email domain gets an account with the default role. A person who already has an account keeps their role. An unverified email is refused. Set it in `[web.sso]` in `factory.toml`; the client secret comes from an environment variable, and a missing one stops `factory serve` with a clear message. `[web] password_login = false` turns password sign-in off. The People page shows how each person signs in. Standard library only. See `docs/web.md`.
+
 ### Changed
 
 - The README, the deploy guide and the workflow template point at the release tag `v0.4.0`.

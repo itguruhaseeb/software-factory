@@ -193,6 +193,8 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--data", default=".factory-web", help="where the app keeps its database and workspaces")
     sv.add_argument("--host", default="127.0.0.1", help="address to listen on (default: this machine only)")
     sv.add_argument("--port", type=int, default=8420)
+    sv.add_argument("--config", help="a factory.toml with [web] settings, such as single sign-on "
+                                     "(default: the project's factory.toml)")
 
     rp = sub.add_parser("report", help="write a one-page HTML report: features, runs, spend and guard blocks")
     rp.add_argument("--repo", default=".")
@@ -226,7 +228,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "serve":
             from .web.server import serve
             source = Path(a.project).resolve() if a.project else None
-            return serve(Path(a.data).resolve(), source, a.host, a.port)
+            return serve(Path(a.data).resolve(), source, a.host, a.port,
+                         Path(a.config) if a.config else None)
         if a.cmd == "pr-body":
             return cmd_pr_body(a)
         if a.cmd == "evidence":
