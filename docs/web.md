@@ -233,7 +233,7 @@ Without the web app, `factory evidence` does the same in any workspace. `factory
 
 ## Limits today
 
-- Sign-in is by email and password only. Single sign-on is next.
+- Single sign-on has been tested against a provider on this machine only, not yet against a live Okta, Entra ID or Google tenant.
 - Jobs run one at a time.
 - A project that already has a `feature_list.json` cannot take new requests yet.
 - With Postgres, the app keeps one connection, shared by all its threads. That suits one team, not many.
