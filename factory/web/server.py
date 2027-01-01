@@ -12,16 +12,24 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote
 
 from .. import __version__
+from ..config import ConfigError
 from .. import features as F
 from ..evidence import SHOT_NAME, evidence_dir, load_guide
 from .harness import report
 from .auth import CAN_DECIDE, COOKIE, SESSION_DAYS, Users
 from .intake import Settings, Slack, token_ok
+from .sso import SSO, STATE_COOKIE, SSOError, WebSettings, load_web, verified
 from .jobs import Runner, Workspaces
 from .store import Store
 
 from . import views
 from .ui import LABELS, e, shell  # noqa: F401  (LABELS and e are used by older imports)
+
+
+def safe_next(to: str) -> str:
+    """A path on this site to go to after sign-in. Anything else becomes the overview."""
+    ok = to.startswith("/") and not to.startswith("//") and "\\" not in to and not any(ord(c) < 32 for c in to)
+    return to if ok else "/"
 
 
 def page(title: str, body: str) -> bytes:
@@ -31,7 +39,7 @@ def page(title: str, body: str) -> bytes:
 
 class App:
     def __init__(self, data: Path, source: Path | None = None, settings: Settings | None = None, slack_post=None,
-                 slack_post_url=None, background: bool = True):
+                 slack_post_url=None, background: bool = True, web: WebSettings | None = None):
         self.store_path = data
         self.store = Store(data / "factory.db")
         self.spaces = Workspaces(data / "workspaces", source)
@@ -39,6 +47,8 @@ class App:
         self.settings = settings or Settings()
         self.slack = Slack(self, self.settings, post=slack_post, post_url=slack_post_url, background=background)
         self.users = Users(data)
+        self.web = web or WebSettings()
+        self.sso = SSO(self.web.sso) if self.web.sso else None
         self._now = threading.local()   # who is signed in, for the request this thread is serving
 
     def user(self) -> dict | None:
@@ -48,6 +58,36 @@ class App:
         """Approvers and admins decide. With no accounts yet, sign-in is off and anyone may."""
         u = self.user()
         return (u is not None and u["role"] in CAN_DECIDE) or not self.users.any()
+
+    def login_page(self, err: str = "", email: str = "", nxt: str = "/") -> bytes:
+        return views.login(err, email, nxt, sso_label=self.sso.settings.button_label if self.sso else "",
+                           password=self.web.password_login)
+
+    def sso_user(self, claims: dict) -> dict:
+        """The account for a finished single sign-on. Makes one for a new person from an allowed domain."""
+        email = str(claims.get("email") or "").strip()
+        if "@" not in email:
+            raise SSOError("The sign-in provider sent no email address. Ask an admin to add the email scope.")
+        if not verified(claims):
+            raise SSOError("The sign-in provider says this email address is not verified.")
+        if not self.sso.allowed(email):
+            raise SSOError("Single sign-on is not open to email addresses at that domain. Ask an admin.")
+        if not self.users.any():
+            raise SSOError("Create the admin account first: open /setup on the machine that runs the factory.")
+        user = self.users.by_email(email)
+        if user is None:
+            name = str(claims.get("name") or "").strip()[:100] or email.split("@")[0][:100]
+            try:
+                self.users.add(email, name, self.sso.settings.default_role, "", sso_only=True)
+            except ValueError:
+                pass   # made at the same moment by another sign-in, or a bad email; looked up again below
+            user = self.users.by_email(email)
+            if user is None:
+                raise SSOError("The app could not make an account for this email address.")
+        if user["sso_sub"] and user["sso_sub"] != claims["sub"]:
+            raise SSOError("This account is linked to another single sign-on identity. Ask an admin.")
+        self.users.link_sso(user["id"], claims["sub"])
+        return self.users.get(user["id"])
 
     # ---------------------------------------------------------------- pages
 
@@ -188,24 +228,93 @@ def handler(app: App):
                 re.match(r"https?://([^/]+)", src)[1] == host
 
         def _session(self, user: dict | None) -> None:
-            secure = "; Secure" if app.settings.base_url.startswith("https://") or \
-                self.headers.get("X-Forwarded-Proto") == "https" else ""
+            secure = self._secure()
             if user:
                 value, age = app.users.cookie(user), SESSION_DAYS * 86400
             else:
                 value, age = "", 0
             self.send_header("Set-Cookie", f"{COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}")
 
-        def _signed_in(self, user: dict, to: str) -> None:
+        def _secure(self) -> str:
+            return "; Secure" if app.settings.base_url.startswith("https://") or \
+                self.headers.get("X-Forwarded-Proto") == "https" else ""
+
+        def _signed_in(self, user: dict, to: str, clear_sso: bool = False) -> None:
             self.send_response(HTTPStatus.SEE_OTHER)
             self._session(user)
-            self.send_header("Location", to if to.startswith("/") and not to.startswith("//") else "/")
+            if clear_sso:
+                self._sso_cookie("", 0)
+            self.send_header("Location", safe_next(to))
             self.end_headers()
+
+        def _sso_cookie(self, value: str, age: int) -> None:
+            self.send_header("Set-Cookie", f"{STATE_COOKIE}={value}; Path=/login/sso; HttpOnly; SameSite=Lax; "
+                                           f"Max-Age={age}{self._secure()}")
+
+        def _cookie(self, name: str) -> str:
+            jar = SimpleCookie()
+            try:
+                jar.load(self.headers.get("Cookie", ""))
+            except Exception:
+                return ""
+            m = jar.get(name)
+            return m.value if m else ""
+
+        def _redirect_uri(self) -> str:
+            """Where the provider sends the browser back. FACTORY_BASE_URL wins; else this request's host."""
+            base = app.settings.base_url or \
+                ("https" if self.headers.get("X-Forwarded-Proto") == "https" else "http") + "://" + self.headers.get("Host", "")
+            return base + "/login/sso/callback"
+
+        def _sso_failed(self, err: str, code: int = 400) -> None:
+            body = app.login_page(err)
+            self.send_response(code)
+            self._sso_cookie("", 0)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _sso_start(self, query: str) -> None:
+            if not app.sso:
+                return self._send(404, page("Not found", "<p>Single sign-on is not set up.</p>"))
+            if not app.users.any():
+                return self._redirect("/setup")
+            nxt = safe_next(parse_qs(query).get("next", ["/"])[0])
+            try:
+                url, state = app.sso.start(self._redirect_uri(), nxt)
+            except SSOError as err:
+                return self._sso_failed(str(err), 502)
+            self.send_response(HTTPStatus.SEE_OTHER)
+            self._sso_cookie(state, 600)
+            self.send_header("Location", url)
+            self.end_headers()
+
+        def _sso_callback(self, query: str) -> None:
+            if not app.sso:
+                return self._send(404, page("Not found", "<p>Single sign-on is not set up.</p>"))
+            q = {k: v[0] for k, v in parse_qs(query).items()}
+            state, cookie = q.get("state", ""), self._cookie(STATE_COOKIE)
+            try:
+                if q.get("error"):
+                    try:
+                        app.sso.take(state, cookie)   # the flow ends here either way
+                    except SSOError:
+                        pass
+                    said = q.get("error_description") or q["error"]
+                    raise SSOError(f"The sign-in provider did not sign you in: {said[:200]}")
+                flow = app.sso.take(state, cookie)
+                user = app.sso_user(app.sso.finish(flow, q.get("code", "")))
+            except SSOError as err:
+                return self._sso_failed(str(err))
+            self._signed_in(user, flow["next"], clear_sso=True)
 
         def _gate(self, path: str) -> bool:
             """Set who is signed in. True if the request may go on; if not, the answer is already sent."""
             app._now.user = self._who()
-            if path in ("/login", "/setup", "/healthz", "/api/requests") or path.startswith("/integrations/slack/"):
+            if path in ("/login", "/login/sso", "/login/sso/callback", "/setup", "/healthz", "/api/requests") or \
+                    path.startswith("/integrations/slack/"):
                 return True
             if app.user() or not app.users.any():
                 return True
@@ -224,7 +333,11 @@ def handler(app: App):
             if path == "/login":
                 if not app.users.any():
                     return self._redirect("/setup")
-                return self._send(200, views.login(nxt=parse_qs(query).get("next", ["/"])[0]))
+                return self._send(200, app.login_page(nxt=safe_next(parse_qs(query).get("next", ["/"])[0])))
+            if path == "/login/sso":
+                return self._sso_start(query)
+            if path == "/login/sso/callback":
+                return self._sso_callback(query)
             if path == "/setup":
                 if app.users.any():
                     return self._redirect("/login")
@@ -275,11 +388,14 @@ def handler(app: App):
                 return self._send(403, page("Refused", "<p>This form did not come from a page of this app.</p>"))
             if path == "/login":
                 form = self._form()
+                if not app.web.password_login:
+                    return self._send(403, app.login_page("Password sign-in is off. Use single sign-on.",
+                                                          nxt=form.get("next", "/")))
                 user = app.users.sign_in(form.get("email", ""), form.get("password", ""))
                 if not user:
                     err = ("Too many tries. Wait five minutes, then try again." if app.users.locked(form.get("email", ""))
                            else "That email and password do not match an account.")
-                    return self._send(401, views.login(err, form.get("email", ""), form.get("next", "/")))
+                    return self._send(401, app.login_page(err, form.get("email", ""), safe_next(form.get("next", "/"))))
                 return self._signed_in(user, form.get("next", "/"))
             if path == "/logout":
                 self.send_response(HTTPStatus.SEE_OTHER)
@@ -305,7 +421,7 @@ def handler(app: App):
                     m = re.fullmatch(r"/settings/people/(\d+)", path)
                     if not m:
                         app.users.add(form.get("email", ""), form.get("name", ""), form.get("role", ""),
-                                      form.get("password", ""))
+                                      form.get("password", ""), sso_only=app.sso is not None)
                     elif form.get("action") == "role":
                         app.users.set_role(int(m[1]), form.get("role", ""))
                     elif form.get("action") == "password":
@@ -368,9 +484,14 @@ def handler(app: App):
     return H
 
 
-def serve(data: Path, source: Path | None, host: str = "127.0.0.1", port: int = 8420) -> int:
+def serve(data: Path, source: Path | None, host: str = "127.0.0.1", port: int = 8420,
+          config: Path | None = None) -> int:
+    """Start the app. [web] settings come from `config`, or else from the project's factory.toml."""
     settings = Settings.from_env()
-    app = App(data, source, settings)
+    if config is not None and not config.is_file():
+        raise ConfigError(f"--config: no such file: {config}")
+    web = load_web(config or (source / "factory.toml" if source else None))   # a ConfigError stops the start
+    app = App(data, source, settings, web=web)
     app.runner.start()
     httpd = ThreadingHTTPServer((host, port), handler(app))
     mode = "demo mode (scripted agents, sample project)" if source is None else f"project {source}"
@@ -378,6 +499,9 @@ def serve(data: Path, source: Path | None, host: str = "127.0.0.1", port: int = 
     if not app.users.any():
         print(f"Sign-in is off until you create the admin account: open http://127.0.0.1:{port}/setup on this machine.",
               flush=True)
+    if app.sso:
+        print(f"Single sign-on: {app.sso.settings.issuer}. Password sign-in is "
+              f"{'on' if web.password_login else 'off'}.", flush=True)
     on = [name for name, flag in (("Slack", app.slack.enabled), ("JSON API", bool(settings.api_token))) if flag]
     print("Intake: browser" + "".join(f", {n}" for n in on) + ". See docs/integrations.md to add more.", flush=True)
     if app.slack.enabled and not settings.slack_bot_token:

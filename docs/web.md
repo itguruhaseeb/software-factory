@@ -48,7 +48,67 @@ How it is kept safe:
 
 ![Settings > People](img/people.png)
 
-Single sign-on (SAML or OIDC) is next on the plan.
+To let people sign in with their company account, set up single sign-on (below).
+
+## Single sign-on
+
+The app can sign people in with any OpenID Connect provider, such as Okta, Microsoft Entra ID or Google. SAML is not supported.
+
+How it works:
+
+- The login page shows a button for the provider above the password form.
+- A person from an allowed email domain who has no account yet gets one at the first sign-in, with the default role. An admin can change the role later.
+- A person who already has an account keeps their role. Their email must match, in any case.
+- The provider must say that the email address is verified. If it does not, the sign-in is refused.
+- The first single sign-on links the account to the provider's id for that person. A later sign-in with the same email but another id is refused. To reset the link, remove the person and add them again.
+- Single sign-on works only after the admin account exists. Make it at `/setup` first.
+
+### Set it up
+
+1. Register the app with your provider as a web app. The redirect URI is `<address of the app>/login/sso/callback`, for example `https://factory.example.com/login/sso/callback`. The scopes are `openid email profile`.
+2. Put the client secret in an environment variable on the machine that runs the factory. Never put it in `factory.toml`.
+3. Add the settings to `factory.toml` in the project, and commit it:
+
+```toml
+[web.sso]
+issuer = "https://example.okta.com"        # the provider's issuer URL; https is required
+client_id = "0oa1b2c3d4"
+client_secret_env = "FACTORY_SSO_SECRET"   # the name of the variable, not the secret
+allowed_domains = ["example.com"]          # email domains that may sign in; empty means nobody
+default_role = "requester"                 # for people who sign in for the first time
+button_label = "Sign in with Okta"
+```
+
+4. Set `FACTORY_BASE_URL` to the address people use, so the redirect URI is right behind a proxy. Without it, the app uses the host of the request.
+5. Start the app. If the variable is not set, `factory serve` stops at once and names it.
+
+Once single sign-on works, an admin can turn password sign-in off:
+
+```toml
+[web]
+password_login = false
+```
+
+The login page then shows only the single sign-on button, and a password sign-in is refused. `/setup` still works on the machine that runs the factory, so the first admin can always be made. With single sign-on on, an admin can also add a person with no password in **Settings > People**. That person can sign in only with single sign-on. The People page shows how each person signs in.
+
+`factory serve --config path/to/factory.toml` reads the `[web]` settings from another file, for example in demo mode.
+
+**Okta.** Create an app integration: OIDC, Web Application. Add the redirect URI as a sign-in redirect URI. The issuer is your Okta domain, such as `https://example.okta.com`, or an authorization server, such as `https://example.okta.com/oauth2/default`.
+
+**Microsoft Entra ID.** Register an application with a Web redirect URI, and add a client secret. The issuer is `https://login.microsoftonline.com/<tenant id>/v2.0`. Entra ID does not send `email_verified`. In Token configuration, add the optional claims `email` and `xms_edov` to the ID token. The app takes `xms_edov` as proof that the email is verified.
+
+**Google.** In Google Cloud, create an OAuth client ID of type Web application, with the redirect URI. The issuer is `https://accounts.google.com`. Set `allowed_domains` to your Google Workspace domain. Only addresses in that domain can then sign in.
+
+### How the tokens are checked
+
+The sign-in uses the authorization code flow with PKCE (S256), a random `state` and a random `nonce`.
+
+- The `state` is kept in memory and in a short cookie in the browser that started the sign-in. The callback must bring the same state in the same browser. Each state works once, and for ten minutes only. A restart of the app ends the sign-ins in progress.
+- The app trades the code at the token endpoint and authenticates with the client secret (`client_secret_basic` or `client_secret_post`, as the provider's discovery document allows).
+- The standard library cannot check an RS256 signature, so the app does not verify the signature of the id_token. OpenID Connect Core 1.0, section 3.1.3.7, allows this when the token comes straight from the token endpoint over TLS and the client has authenticated. That is why the issuer must use https. Only an issuer on this machine may use http, for tests.
+- The app still checks the id_token's `iss`, `aud`, `azp`, `exp` and `nonce`.
+- It then asks the userinfo endpoint, with the access token, for the email and whether it is verified. The userinfo answer must be for the same person (`sub`) as the id_token.
+- A sign-in that fails shows a plain message on the login page, never a stack trace.
 
 ## The pages
 
