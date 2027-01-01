@@ -162,9 +162,34 @@ That writes `.claude/settings.json` and two hooks. The guard hook reads the allo
 
 Exit codes of `factory run`: 0 every built feature passed (or there was nothing to build), 1 at least one feature failed, 2 the repository or the settings are not ready, 3 the agent backend could not run (not installed, not signed in, no credit left, or the model API cannot be reached or is overloaded). On 2 and 3 no feature is charged a try, so a CI job can run again later and lose nothing. A request that the API rejects for its content, such as a prompt that is too long, is a failed try like any other. A feature that the run budget left out is not a failure: it is listed as `not started`, uses no try, and the next run picks it up.
 
+## Storage and backups
+
+The web app (`factory serve`) keeps its data in SQLite, in `factory.db` in the `--data` folder, unless you set Postgres. To use Postgres, install the extra and name the environment variable that holds the address:
+
+```bash
+pip install "claude-software-factory[postgres] @ git+https://github.com/itguruhaseeb/software-factory"
+export FACTORY_DATABASE_URL="postgresql://factory:PASSWORD@db.internal:5432/factory"
+```
+
+```toml
+[web]
+database_url_env = "FACTORY_DATABASE_URL"
+```
+
+The container image already has the extra. Pass the variable with `-e FACTORY_DATABASE_URL`.
+
+Back up on a schedule, for example from cron:
+
+```bash
+factory backup --data /srv/factory --out /backups/factory-$(date +%F).db          # SQLite
+factory backup --config /srv/factory.toml --out /backups/factory-$(date +%F).json # Postgres
+```
+
+`factory restore --in FILE` loads a backup into an empty database of either kind, so the same two commands move a team from SQLite to Postgres. Also keep the `--data` folder: it holds the workspaces and `session.key`. See [web.md](web.md#storage-and-backups) for the steps.
+
 ## Settings (`factory.toml`)
 
-All keys go under `[factory]`, except the sign-in settings of the web app, which go under `[web]` (below). A wrong type or value stops the run with a clear message. An unknown key gives a warning.
+All keys go under `[factory]`, except the settings of the web app, which go under `[web]` (below). A wrong type or value stops the run with a clear message. An unknown key gives a warning.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -194,10 +219,11 @@ All keys go under `[factory]`, except the sign-in settings of the web app, which
 
 The environment variables `FACTORY_AGENT` and `FACTORY_AGENT_SCRIPT` override `agent` and `agent_script`.
 
-The web app (`factory serve`) reads its sign-in settings from `[web]` and `[web.sso]`. A wrong or unknown key stops the start. See [web.md](web.md#single-sign-on).
+The web app (`factory serve`) reads its sign-in and storage settings from `[web]` and `[web.sso]`. A wrong or unknown key stops the start. See [web.md](web.md#single-sign-on) and [storage and backups](web.md#storage-and-backups).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `web.database_url_env` | unset | The name of the environment variable that holds a `postgresql://` address. Unset means SQLite in the `--data` folder. The address never goes in the file |
 | `web.password_login` | true | Email and password sign-in. Set false only once single sign-on works. `/setup` still works on this machine |
 | `web.sso.issuer` | unset | The OpenID Connect issuer URL. https is required |
 | `web.sso.client_id` | unset | The app's client id at the provider |

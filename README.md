@@ -49,7 +49,7 @@ Three bad tries, three different controls: the inspector, the gate, and the diff
 
 ## Use it from the browser
 
-`factory serve` starts a web app for people who never open a terminal. Describe what you need, approve the plan the factory writes, watch the build, and read a harness report with a confidence level for each feature, screenshots of the running app and a guide to what was built. With no `--project` it runs the demo, so it needs no key. People sign in with a password or with single sign-on (OpenID Connect: Okta, Microsoft Entra ID, Google). See [docs/web.md](docs/web.md).
+`factory serve` starts a web app for people who never open a terminal. Describe what you need, approve the plan the factory writes, watch the build, and read a harness report with a confidence level for each feature, screenshots of the running app and a guide to what was built. With no `--project` it runs the demo, so it needs no key. People sign in with a password or with single sign-on (OpenID Connect: Okta, Microsoft Entra ID, Google). Data lives in SQLite, or in Postgres if you set it. See [docs/web.md](docs/web.md).
 
 ![The web app overview](docs/img/overview.png)
 
@@ -95,6 +95,7 @@ Commit the setup before the first run. Builders work on a copy of the last commi
 | `factory status [--json]` | Passing, in review, queued, or waiting for a person |
 | `factory report` | Write the one-page HTML report |
 | `factory demo` | The whole line on a sample project, with no model |
+| `factory backup --out FILE` / `factory restore --in FILE` | Copy the web app's data, and load it into an empty SQLite or Postgres database |
 
 Start small. Point the factory at one narrow kind of work first, such as dependency updates or flaky tests, and widen it only when the inspector's fails match yours.
 

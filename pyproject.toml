@@ -33,6 +33,7 @@ Essay = "https://haseebafsar.substack.com/p/build-a-software-factory-with-claude
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+postgres = ["psycopg[binary]>=3.1"]
 
 [project.scripts]
 factory = "factory.cli:main"
