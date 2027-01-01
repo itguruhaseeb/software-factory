@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Agents that work on this repository may push their own branches. The repository's `.claude/settings.json` no longer denies `git push`; the guard still refuses pushes to main, force pushes and branch deletes, and GitHub protects main. The settings that `factory init` installs in your project keep the deny.
+
 ## [0.4.0] - 2026-12-31
 
 The factory becomes a self-hosted product: a web app with sign-in and roles, requests from Slack, tickets and meeting notes, and a harness report with screenshots and a guide.
