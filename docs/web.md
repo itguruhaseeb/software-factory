@@ -170,8 +170,9 @@ The guide is written from the plan, the test runs and the screenshots. For each 
 
 Without the web app, `factory evidence` does the same in any workspace. `factory demo` does it for the sample project, which has a one-page app on port 8765.
 
-## Limits of phase 1
+## Limits today
 
-- No accounts or roles. Anyone who can reach the page can approve. In Slack, `SLACK_APPROVERS` limits who can.
+- Sign-in is by email and password only. Single sign-on is next.
 - Jobs run one at a time.
 - A project that already has a `feature_list.json` cannot take new requests yet.
+- Data lives in SQLite on one machine. Postgres comes later.

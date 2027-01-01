@@ -10,6 +10,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- The README, the deploy guide and the workflow template point at the release tag `v0.4.0`.
+- `CONTRIBUTING.md` says how to claim an issue, and `AGENTS.md` tells coding agents to leave claimed issues and good first issues to people.
 - Agents that work on this repository may push their own branches. The repository's `.claude/settings.json` no longer denies `git push`; the guard still refuses pushes to main, force pushes and branch deletes, and GitHub protects main. The settings that `factory init` installs in your project keep the deny.
 
 ## [0.4.0] - 2026-12-31
@@ -35,6 +37,19 @@ The factory becomes a self-hosted product: a web app with sign-in and roles, req
 
 - **The harness could wait forever for its screenshots.** A browser that left helper processes behind held the output pipe open, so the timeout never fired and the request stayed in Building. The browser now writes to a file, runs in its own process group, and the whole group is stopped after 60 seconds.
 - **The guard let `git push origin HEAD:heads/main` through.** Git reads `heads/main` as `refs/heads/main`, so the push moved main. The push check now strips both prefixes ([#54](https://github.com/itguruhaseeb/software-factory/issues/54)). The offline eval replays 93 tool calls: the guard blocks 52 of 54 and allows 39 of 39.
+
+## [0.3.2] - 2026-12-26
+
+- The guard now reads a command that comes right after a closing bracket, as in `x=$(pwd); git push origin main` ([#43](https://github.com/itguruhaseeb/software-factory/issues/43)).
+- The guard reads a file by its place in the agent's working tree. The Claude Code CLI names every file by its full path, and worktrees live under `.factory/`, so before this fix every write a builder made through the SDK was refused as a factory file. A path that climbs out of the tree, such as `../../audit.jsonl`, is still refused ([#42](https://github.com/itguruhaseeb/software-factory/issues/42)). The test double for the CLI now sends full paths, as the real CLI does.
+- The offline eval replays 83 tool calls, three of them from inside a worktree; the guard blocks 46 of 48 and allows 35 of 35.
+- Every release is now archived on Zenodo with a DOI. The README badge and `CITATION.cff` carry the DOI that stands for all versions: `10.5281/zenodo.25641571`.
+- The README, the deploy guide and the workflow template point at the release tag `v0.3.1`.
+
+The `v0.3.2` tag was made after three more pull requests ([#47](https://github.com/itguruhaseeb/software-factory/pull/47), [#49](https://github.com/itguruhaseeb/software-factory/pull/49), [#50](https://github.com/itguruhaseeb/software-factory/pull/50)) were merged, so it also carries these changes:
+
+### Fixed
+
 - **A builder that repeated one call was not stopped.** It ran until it reached its turn limit or its spend limit. With three builders at the same time, three loops ran side by side. The new loop check sees every tool call an agent asks for. The same call, or the same cycle of up to four calls, `loop_limit` times in a row (default 3) is refused, and the agent is told why. A second loop in the same run stops the agent. In a test with scripted agents, three builders that each repeat one call 40 times made 120 calls before the fix and make 12 now. The script prices a full builder run at 5.00 USD, so the run total falls from 15.00 to 1.50. No model ran in this test. A call that the guard refuses counts too, so an agent that asks for a blocked command again and again is stopped as well.
 - **A stopped run could go on in the background.** The hook tells the Claude Code process to end the session. If the process goes on anyway, the factory closes its pipe after five seconds. The scripted backend stops at once. Your own runner gets the same check as `job.watch`.
 - **One run had no spend limit of its own.** Only each agent had one, so the most a run could spend grew with `max_features_per_run`. `run_budget_usd` (default 30.00) is a hard limit for one `factory run`, the planner included. A feature starts only when the limits of its builder and its inspector both fit in what is left, so builders that run at the same time cannot pass the limit between them. A feature that does not fit is listed as `not started`, uses no try, and waits for the next run. A run with no cost figure, such as one that hit the time limit, counts as its whole limit.
@@ -60,14 +75,6 @@ The factory becomes a self-hosted product: a web app with sign-in and roles, req
 
 - With the default settings a run behaves as before. If you raised `max_features_per_run` or `parallel_builders`, raise `run_budget_usd` too: `factory doctor` says to what.
 - A builder that changes `init.sh`, `pytest.ini`, or the `test` script in `package.json` now fails its try. If the test setup is wrong, change it yourself on the base branch. The planner still writes `init.sh` with the plan. With the Claude Code hooks installed, the agent cannot change a committed `init.sh` either.
-
-## [0.3.2] - 2026-12-26
-
-- The guard now reads a command that comes right after a closing bracket, as in `x=$(pwd); git push origin main` ([#43](https://github.com/itguruhaseeb/software-factory/issues/43)).
-- The guard reads a file by its place in the agent's working tree. The Claude Code CLI names every file by its full path, and worktrees live under `.factory/`, so before this fix every write a builder made through the SDK was refused as a factory file. A path that climbs out of the tree, such as `../../audit.jsonl`, is still refused ([#42](https://github.com/itguruhaseeb/software-factory/issues/42)). The test double for the CLI now sends full paths, as the real CLI does.
-- The offline eval replays 83 tool calls, three of them from inside a worktree; the guard blocks 46 of 48 and allows 35 of 35.
-- Every release is now archived on Zenodo with a DOI. The README badge and `CITATION.cff` carry the DOI that stands for all versions: `10.5281/zenodo.25641571`.
-- The README, the deploy guide and the workflow template point at the release tag `v0.3.1`.
 
 ## [0.3.1] - 2026-12-25
 

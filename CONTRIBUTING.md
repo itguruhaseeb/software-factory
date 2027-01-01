@@ -32,9 +32,14 @@ The commit email must be linked to your GitHub account, so the check can tell wh
 6. Keep the README, `docs/deploy.md` and `CHANGELOG.md` in sync with any change to a station, a hook, a command or a setting.
 7. Write plain English: short sentences, one idea in each.
 
+## Claim an issue
+
+Comment on the issue to say you want it, and the maintainer adds the `claimed` label. If you stop, say so, and the label comes off. An issue with no activity for two weeks goes back to the pool.
+
 ## Good places to start
 
-- Issues with the `good first issue` label.
+- Issues with the [`good first issue`](https://github.com/itguruhaseeb/software-factory/labels/good%20first%20issue) label. Each one says what is wanted and when it is done.
+- The web app (`factory/web/`): pages, styles and routes, with no agent code. Try it with `factory serve`, which runs a demo with no model key.
 - A guard miss you found: open a **Guard miss** issue, or send the replay case and the fix together.
 - A stack that `factory init` does not find yet (`factory/scaffold.py`).
 - A skip marker or a test naming style that the diff check does not know yet (`factory/diffcheck.py`).

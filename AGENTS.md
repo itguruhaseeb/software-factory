@@ -10,15 +10,21 @@ This file is for any AI agent, and any person who drives one, that changes softw
 
 ```bash
 pip install -e ".[test]"
-python -m pytest -q          # 166 tests, about two minutes, no model needed
+python -m pytest -q          # about 220 tests, a few minutes, no model needed
 python eval/run.py offline   # must end with: every result matches eval/expected_offline.json
 factory demo --clean         # must end with three features passing
 ```
 
+## Which issues you may take
+
+- Leave an issue alone if it has the `claimed` label, has an assignee, or has a comment that offers it to a person. Outside contributors come first on those.
+- Do not open a pull request, push a branch or post a patch for such an issue, even if you can fix it. Pick another issue.
+- Issues with the `good first issue` label are kept for people who are new to the project. Take one only when the maintainer asks you to.
+
 ## How to deliver a change
 
 - Work on a branch and open a pull request. Never push to `main`, and never replace single files on `main` through an API: CI runs on pull requests, and it is the only proof that the whole line still works.
-- Merge only when all six CI jobs are green: tests on three Python versions, package, action, docker.
+- Merge only when every required check is green: tests on three Python versions, package, action, docker, `dco` and `cla/signed`.
 - One topic per pull request. Fill in the pull request template.
 - Add a line to `CHANGELOG.md` under `## [Unreleased]`. The version number and a new version heading change only in a release pull request that the maintainer asked for. After the release is published, a second pull request moves the release tag in `README.md`, `docs/deploy.md` and `factory/templates/factory.yml`, because a tag must exist before the docs name it. A test keeps the three the same. Keep `README.md` and `docs/deploy.md` in step with any change to a command, a setting, a hook or a station.
 
