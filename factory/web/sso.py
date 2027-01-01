@@ -66,6 +66,8 @@ class WebSettings:
     """The `[web]` table of factory.toml. Read when `factory serve` starts."""
     password_login: bool = True
     sso: SSOSettings | None = None
+    database_url: str = field(default="", repr=False)   # empty means SQLite in the data folder
+    database_url_env: str = ""
 
 
 def _local(url: str) -> bool:
@@ -93,7 +95,10 @@ def load_web(path: Path | None, env: dict | None = None) -> WebSettings:
     web = raw.get("web", {})
     if not isinstance(web, dict):
         raise ConfigError(f"{FILE}: [web] must be a table")
-    unknown = set(web) - {"password_login", "sso"}
+    if "database_url" in web:
+        raise ConfigError(f"{FILE}: do not put the database address in the file, because it holds a password. Put it "
+                          "in an environment variable and name that variable in web.database_url_env")
+    unknown = set(web) - {"password_login", "sso", "database_url_env"}
     if unknown:
         raise ConfigError(f"{FILE}: unknown key in [web]: {', '.join(sorted(unknown))}")
     password_login = web.get("password_login", True)
@@ -102,7 +107,26 @@ def load_web(path: Path | None, env: dict | None = None) -> WebSettings:
     sso = _load_sso(web["sso"], env) if "sso" in web else None
     if not password_login and sso is None:
         raise ConfigError(f"{FILE}: web.password_login = false needs a [web.sso] table, or nobody could sign in")
-    return WebSettings(password_login=password_login, sso=sso)
+    db_env, db_url = _load_database(web, env)
+    return WebSettings(password_login=password_login, sso=sso, database_url=db_url, database_url_env=db_env)
+
+
+def _load_database(web: dict, env) -> tuple[str, str]:
+    """web.database_url_env names the environment variable that holds a postgresql:// address."""
+    if "database_url_env" not in web:
+        return "", ""
+    name = web["database_url_env"]
+    if not isinstance(name, str) or not name.strip():
+        raise ConfigError(f"{FILE}: web.database_url_env must name an environment variable")
+    name = name.strip()
+    url = env.get(name, "").strip()
+    if not url:
+        raise ConfigError(f"Postgres needs its address in the environment variable {name}, which is not set "
+                          f"(web.database_url_env in {FILE})")
+    if urlsplit(url).scheme not in ("postgres", "postgresql"):
+        raise ConfigError(f"the environment variable {name} must hold a postgresql:// address "
+                          f"(web.database_url_env in {FILE}). Leave database_url_env out to use SQLite.")
+    return name, url
 
 
 def _load_sso(table, env) -> SSOSettings:

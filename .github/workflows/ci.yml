@@ -51,6 +51,37 @@ jobs:
           name: harness-evidence
           path: ${{ runner.temp }}/shots/.factory/evidence/
 
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: factory
+          POSTGRES_PASSWORD: factory
+          POSTGRES_DB: factory
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U factory"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      FACTORY_TEST_POSTGRES_URL: postgresql://factory:factory@localhost:5432/factory
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ".[test,postgres]"
+      - name: Storage tests on SQLite and Postgres, with none skipped
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs tests/test_storage.py | tee "$RUNNER_TEMP/storage.txt"
+          ! grep -q "SKIPPED" "$RUNNER_TEMP/storage.txt"
+
   package:
     runs-on: ubuntu-latest
     steps:

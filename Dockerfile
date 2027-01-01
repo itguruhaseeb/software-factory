@@ -24,7 +24,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 WORKDIR /opt/software-factory
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY factory ./factory
-RUN pip install --no-cache-dir . && useradd --create-home --uid 1000 factory
+RUN pip install --no-cache-dir ".[postgres]" && useradd --create-home --uid 1000 factory
 
 USER factory
 WORKDIR /work

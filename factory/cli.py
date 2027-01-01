@@ -145,6 +145,44 @@ def cmd_run(a) -> int:
     return asyncio.run(run(Path(a.repo), request))
 
 
+def _web_database(a):
+    """The web app's database, found the way `factory serve` finds it: --config, else the project's factory.toml."""
+    from .web.db import open_database
+    from .web.sso import load_web
+    if a.config and not Path(a.config).is_file():
+        raise ConfigError(f"--config: no such file: {a.config}")
+    web = load_web(Path(a.config) if a.config else (Path(a.project) / "factory.toml" if a.project else None))
+    data = Path(a.data).resolve()
+    if not web.database_url and a.cmd == "backup" and not (data / "factory.db").is_file():
+        raise ConfigError(f"no database at {data / 'factory.db'}. Use --data for the folder that `factory serve` uses, "
+                          "or --config for a factory.toml that sets web.database_url_env")
+    return open_database(data, web.database_url)
+
+
+def cmd_backup(a) -> int:
+    from .web.backup import backup
+    db = _web_database(a)
+    try:
+        n = backup(db, Path(a.out), as_json=a.json)
+        print(f"Backed up {db.describe()} to {a.out}: {n['requests']} requests, {n['events']} events, "
+              f"{n['users']} people.")
+    finally:
+        db.close()
+    return 0
+
+
+def cmd_restore(a) -> int:
+    from .web.backup import restore
+    db = _web_database(a)
+    try:
+        n = restore(db, Path(a.infile), force=a.force)
+        print(f"Restored {a.infile} into {db.describe()}: {n['requests']} requests, {n['events']} events, "
+              f"{n['users']} people.")
+    finally:
+        db.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="factory", description="An autonomous software factory with Claude.")
     p.add_argument("--version", action="version", version=f"software-factory {__version__}")
@@ -196,6 +234,20 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--config", help="a factory.toml with [web] settings, such as single sign-on "
                                      "(default: the project's factory.toml)")
 
+    for name, what in (("backup", "write a copy of the web app's data: requests, plans, events and people"),
+                       ("restore", "load a backup into an empty web app database, SQLite or Postgres")):
+        b = sub.add_parser(name, help=what)
+        if name == "backup":
+            b.add_argument("--out", required=True, help="the backup file to write")
+            b.add_argument("--json", action="store_true",
+                           help="write JSON, not a SQLite file (Postgres backups are always JSON)")
+        else:
+            b.add_argument("--in", dest="infile", required=True, help="a backup file: SQLite or JSON")
+            b.add_argument("--force", action="store_true", help="replace the data that is already in the database")
+        b.add_argument("--data", default=".factory-web", help="the folder that `factory serve` uses (for SQLite)")
+        b.add_argument("--project", help="a git repository whose factory.toml has the [web] settings")
+        b.add_argument("--config", help="a factory.toml with [web] settings, such as web.database_url_env")
+
     rp = sub.add_parser("report", help="write a one-page HTML report: features, runs, spend and guard blocks")
     rp.add_argument("--repo", default=".")
     rp.add_argument("--out", help="output file (default: .factory/report.html)")
@@ -232,6 +284,10 @@ def main(argv: list[str] | None = None) -> int:
                          Path(a.config) if a.config else None)
         if a.cmd == "pr-body":
             return cmd_pr_body(a)
+        if a.cmd == "backup":
+            return cmd_backup(a)
+        if a.cmd == "restore":
+            return cmd_restore(a)
         if a.cmd == "evidence":
             return cmd_evidence(a)
         if a.cmd == "report":
@@ -240,6 +296,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Wrote {out}")
             return 0
     except (ConfigError, F.FeatureListError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:
+        from .web.backup import BackupError
+        from .web.db import DatabaseError
+        if not isinstance(e, (BackupError, DatabaseError)):
+            raise
         print(f"error: {e}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:

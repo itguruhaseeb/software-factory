@@ -17,6 +17,7 @@ from .. import features as F
 from ..evidence import SHOT_NAME, evidence_dir, load_guide
 from .harness import report
 from .auth import CAN_DECIDE, COOKIE, SESSION_DAYS, Users
+from .db import open_database
 from .intake import Settings, Slack, token_ok
 from .sso import SSO, STATE_COOKIE, SSOError, WebSettings, load_web, verified
 from .jobs import Runner, Workspaces
@@ -41,13 +42,14 @@ class App:
     def __init__(self, data: Path, source: Path | None = None, settings: Settings | None = None, slack_post=None,
                  slack_post_url=None, background: bool = True, web: WebSettings | None = None):
         self.store_path = data
-        self.store = Store(data / "factory.db")
+        self.web = web or WebSettings()
+        self.db = open_database(data, self.web.database_url)   # SQLite in the data folder, or Postgres
+        self.store = Store(self.db)
         self.spaces = Workspaces(data / "workspaces", source)
         self.runner = Runner(self.store, self.spaces)
         self.settings = settings or Settings()
         self.slack = Slack(self, self.settings, post=slack_post, post_url=slack_post_url, background=background)
-        self.users = Users(data)
-        self.web = web or WebSettings()
+        self.users = Users(data, self.db)
         self.sso = SSO(self.web.sso) if self.web.sso else None
         self._now = threading.local()   # who is signed in, for the request this thread is serving
 
@@ -143,8 +145,8 @@ class App:
         if decision == "reject":
             r = self.store.get(rid)
             if r and r["status"] == "plan_ready":
-                self.store._do("UPDATE requests SET decided_by = ?, note = ? WHERE id = ? AND status = 'plan_ready'",
-                               (who, note or "Rejected at plan review.", rid))
+                self.store.db.run("UPDATE requests SET decided_by = ?, note = ? WHERE id = ? AND status = 'plan_ready'",
+                                  (who, note or "Rejected at plan review.", rid))
             if self.store.claim(rid, "plan_ready", "rejected"):
                 self.store.event(rid, "step", f"{who} rejected the plan." + (f" Note: {note}" if note else ""))
                 return True
@@ -496,6 +498,7 @@ def serve(data: Path, source: Path | None, host: str = "127.0.0.1", port: int = 
     httpd = ThreadingHTTPServer((host, port), handler(app))
     mode = "demo mode (scripted agents, sample project)" if source is None else f"project {source}"
     print(f"Software Factory is running at http://{host}:{port}  ({mode}). Data: {data}", flush=True)
+    print(f"Database: {app.db.describe()}.", flush=True)
     if not app.users.any():
         print(f"Sign-in is off until you create the admin account: open http://127.0.0.1:{port}/setup on this machine.",
               flush=True)

@@ -110,6 +110,67 @@ The sign-in uses the authorization code flow with PKCE (S256), a random `state` 
 - It then asks the userinfo endpoint, with the access token, for the email and whether it is verified. The userinfo answer must be for the same person (`sub`) as the id_token.
 - A sign-in that fails shows a plain message on the login page, never a stack trace.
 
+## Storage and backups
+
+The app keeps requests, plans, decisions, events and people in a database. By default this is SQLite: one file, `factory.db`, in the `--data` folder. It needs nothing to install. For a team that wants a database server, with the backups and monitoring it already runs, the app can use Postgres instead. The pages and the commands are the same on both.
+
+### Use Postgres
+
+1. Install the Postgres extra. It adds the `psycopg` package. Without it, a start with Postgres stops and says what to install.
+
+```bash
+pip install "claude-software-factory[postgres] @ git+https://github.com/itguruhaseeb/software-factory"
+```
+
+2. Make an empty database and a user that owns it.
+3. Put the database address in an environment variable, and name that variable in `factory.toml`:
+
+```toml
+[web]
+database_url_env = "FACTORY_DATABASE_URL"
+```
+
+```bash
+export FACTORY_DATABASE_URL="postgresql://factory:PASSWORD@db.internal:5432/factory"
+factory serve --project /path/to/your/repo
+```
+
+The address holds a password, so it never goes in the file. `database_url` in the file stops the start with a message. The app makes its tables at the first start, and adds new columns when a newer version needs them. It prints the host and database it uses, never the user or password.
+
+`--data` is still used with Postgres. It holds the workspaces (copies of the project, screenshots and guides) and `session.key`, which signs the sign-in cookies.
+
+### Back up
+
+```bash
+factory backup --data .factory-web --out backups/factory-2026-12-31.db                          # SQLite
+factory backup --config factory.toml --out backups/factory-2026-12-31.json                      # Postgres
+```
+
+`factory backup` finds the database the way `factory serve` does: `--config`, or the `factory.toml` of `--project`, else `factory.db` in `--data`. It is safe while the app runs.
+
+- From SQLite it writes a SQLite file, made with SQLite's own backup API. `--json` writes JSON instead.
+- From Postgres it writes JSON: every row of every table, read in one transaction, so the rows agree with each other. It needs no `pg_dump`. You can still use `pg_dump` if you prefer.
+
+The file holds every request, event and account, with the password hashes, so it is made readable by its owner only. Keep it as you keep the database. A backup does not hold the workspaces folder or `session.key`. Copy those too if you want the screenshots and guides, and if people should stay signed in after a restore.
+
+### Restore, or move from SQLite to Postgres
+
+```bash
+factory restore --in backups/factory-2026-12-31.db --data .factory-web-new
+```
+
+`factory restore` reads either kind of backup file and writes into either kind of database. It refuses a database that already has data. `--force` replaces that data. A restore happens in one transaction: if one row fails, nothing changes. New requests and people get ids after the restored ones.
+
+To move a team from SQLite to Postgres:
+
+1. Stop `factory serve`.
+2. `factory backup --data .factory-web --out move.db`
+3. Set `database_url_env` and the variable, as above.
+4. `factory restore --config factory.toml --in move.db`
+5. Start `factory serve` with the same `--data` folder, so the workspaces and `session.key` stay.
+
+The same steps, the other way round, move a team back to SQLite.
+
 ## The pages
 
 ![The overview: plans waiting for review, work in progress, finished requests with their confidence, and the guard's count](img/overview.png)
@@ -175,4 +236,4 @@ Without the web app, `factory evidence` does the same in any workspace. `factory
 - Sign-in is by email and password only. Single sign-on is next.
 - Jobs run one at a time.
 - A project that already has a `feature_list.json` cannot take new requests yet.
-- Data lives in SQLite on one machine. Postgres comes later.
+- With Postgres, the app keeps one connection, shared by all its threads. That suits one team, not many.

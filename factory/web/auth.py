@@ -12,6 +12,9 @@ A person may also sign in with single sign-on (see sso.py). Such a person may ha
 the pw column is then empty, and a password sign-in never matches it. The sso_sub column keeps
 the provider's subject id from the first single sign-on, so a later sign-in with the same email
 but another subject is refused.
+
+Accounts live in the app's database (see db.py): the users table in factory.db, or in Postgres.
+An email address is matched without regard to case, on both.
 """
 from __future__ import annotations
 
@@ -19,10 +22,10 @@ import hashlib
 import hmac
 import os
 import secrets
-import sqlite3
-import threading
 import time
 from pathlib import Path
+
+from .db import Database, SQLite, render
 
 ROLES = {"requester": "Requester", "approver": "Approver", "admin": "Admin"}
 CAN_DECIDE = ("approver", "admin")
@@ -32,17 +35,28 @@ ITERATIONS = 310_000
 MIN_PASSWORD = 10
 MAX_FAILS, LOCK_S = 5, 300
 
-SCHEMA = """
+TABLE = """
 CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    id {id},
+    email TEXT NOT NULL UNIQUE{nocase},
     name TEXT NOT NULL,
     role TEXT NOT NULL,
     pw TEXT NOT NULL,
     stamp TEXT NOT NULL,
-    created REAL NOT NULL
+    created {real} NOT NULL
 );
 """
+SCHEMA = render(TABLE, "sqlite")   # the SQLite form, as older versions wrote it
+TABLES = ("users",)
+
+
+def setup(db: Database) -> None:
+    """Make the users table, and add the columns that older versions of the app did not have."""
+    db.script(render(TABLE, db.kind))
+    if db.kind == "postgres":   # Postgres has no NOCASE: one account per email, whatever its case
+        db.run("CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower ON users (lower(email))")
+    if "sso_sub" not in db.columns("users"):   # databases made before single sign-on
+        db.run("ALTER TABLE users ADD COLUMN sso_sub TEXT NOT NULL DEFAULT ''")
 
 
 def hash_password(password: str, salt: bytes | None = None, iterations: int = ITERATIONS) -> str:
@@ -74,41 +88,28 @@ def _key(data: Path) -> bytes:
 
 
 class Users:
-    def __init__(self, data: Path):
-        self._db = sqlite3.connect(str(data / "factory.db"), check_same_thread=False)
-        self._db.row_factory = sqlite3.Row
-        self._lock = threading.Lock()
+    def __init__(self, data: Path, db: Database | None = None):
+        """`data` is the data folder, for the signing key. `db` is the app's database; by default factory.db there."""
+        self.db = db if db is not None else SQLite(Path(data) / "factory.db")
         self._key = _key(data)
         self._fails: dict[str, list[float]] = {}
-        with self._lock:
-            self._db.executescript(SCHEMA)
-            cols = {r["name"] for r in self._db.execute("PRAGMA table_info(users)")}
-            if "sso_sub" not in cols:   # databases made before single sign-on
-                self._db.execute("ALTER TABLE users ADD COLUMN sso_sub TEXT NOT NULL DEFAULT ''")
-                self._db.commit()
-
-    def _do(self, sql: str, args: tuple = ()):
-        with self._lock:
-            cur = self._db.execute(sql, args)
-            self._db.commit()
-            return cur
+        setup(self.db)
 
     # ------------------------------------------------------------ accounts
 
     def any(self) -> bool:
-        return self._do("SELECT 1 FROM users LIMIT 1").fetchone() is not None
+        return self.db.one("SELECT 1 AS one FROM users LIMIT 1") is not None
 
     def all(self) -> list[dict]:
-        return [dict(r) for r in self._do("SELECT id, email, name, role, created, pw != '' AS has_password, "
-                                          "sso_sub != '' AS has_sso FROM users ORDER BY id")]
+        rows = self.db.all("SELECT id, email, name, role, created, pw != '' AS has_password, "
+                           "sso_sub != '' AS has_sso FROM users ORDER BY id")
+        return [r | {"has_password": bool(r["has_password"]), "has_sso": bool(r["has_sso"])} for r in rows]
 
     def get(self, uid: int) -> dict | None:
-        row = self._do("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
-        return dict(row) if row else None
+        return self.db.one("SELECT * FROM users WHERE id = ?", (uid,))
 
     def by_email(self, email: str) -> dict | None:
-        row = self._do("SELECT * FROM users WHERE email = ?", (email.strip(),)).fetchone()
-        return dict(row) if row else None
+        return self.db.one("SELECT * FROM users WHERE lower(email) = lower(?)", (email.strip(),))
 
     def add(self, email: str, name: str, role: str, password: str, sso_only: bool = False) -> int:
         """A new account. With sso_only and no password, the person can sign in only with single sign-on."""
@@ -122,36 +123,35 @@ class Users:
         if password or not sso_only:
             _strong(password)
         try:
-            cur = self._do("INSERT INTO users (email, name, role, pw, stamp, created) VALUES (?, ?, ?, ?, ?, ?)",
-                           (email, name, role, hash_password(password) if password else "", secrets.token_hex(8),
-                            time.time()))
-        except sqlite3.IntegrityError:
+            return self.db.insert("INSERT INTO users (email, name, role, pw, stamp, created) VALUES (?, ?, ?, ?, ?, ?)",
+                                  (email, name, role, hash_password(password) if password else "",
+                                   secrets.token_hex(8), time.time()))
+        except self.db.IntegrityError:
             raise ValueError("Someone already uses that email address.") from None
-        return int(cur.lastrowid)
 
     def set_role(self, uid: int, role: str) -> None:
         if role not in ROLES:
             raise ValueError("Pick a role.")
         if role != "admin" and self._last_admin(uid):
             raise ValueError("Keep at least one admin.")
-        self._do("UPDATE users SET role = ?, stamp = ? WHERE id = ?", (role, secrets.token_hex(8), uid))
+        self.db.run("UPDATE users SET role = ?, stamp = ? WHERE id = ?", (role, secrets.token_hex(8), uid))
 
     def set_password(self, uid: int, password: str) -> None:
         _strong(password)
-        self._do("UPDATE users SET pw = ?, stamp = ? WHERE id = ?", (hash_password(password), secrets.token_hex(8), uid))
+        self.db.run("UPDATE users SET pw = ?, stamp = ? WHERE id = ?", (hash_password(password), secrets.token_hex(8), uid))
 
     def remove(self, uid: int) -> None:
         if self._last_admin(uid):
             raise ValueError("Keep at least one admin.")
-        self._do("DELETE FROM users WHERE id = ?", (uid,))
+        self.db.run("DELETE FROM users WHERE id = ?", (uid,))
 
     def link_sso(self, uid: int, sub: str) -> None:
         """Remember the provider's subject id after the first single sign-on."""
-        self._do("UPDATE users SET sso_sub = ? WHERE id = ? AND sso_sub = ''", (sub, uid))
+        self.db.run("UPDATE users SET sso_sub = ? WHERE id = ? AND sso_sub = ''", (sub, uid))
 
     def _last_admin(self, uid: int) -> bool:
         u = self.get(uid)
-        admins = self._do("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0]
+        admins = self.db.one("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'")["n"]
         return bool(u and u["role"] == "admin" and admins <= 1)
 
     # ------------------------------------------------------------ sign-in
@@ -166,10 +166,10 @@ class Users:
         """The account, or None. Too many failures for one email lock it for five minutes."""
         if self.locked(email):
             return None
-        row = self._do("SELECT * FROM users WHERE email = ?", (email.strip(),)).fetchone()
+        row = self.by_email(email)
         if row and row["pw"] and check_password(password, row["pw"]):
             self._fails.pop(email.lower(), None)
-            return dict(row)
+            return row
         if not row or not row["pw"]:   # spend the same time, so a missing account is not told apart by timing
             check_password(password, hash_password("x", iterations=ITERATIONS))
         self._fails.setdefault(email.lower(), []).append(time.time())
