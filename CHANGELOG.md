@@ -7,6 +7,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Changed
 
 - The README, the deploy guide and the workflow template point at the release tag `v0.4.0`.
+- `CONTRIBUTING.md` says how to claim an issue, and `AGENTS.md` tells coding agents to leave claimed issues and good first issues to people.
 - Agents that work on this repository may push their own branches. The repository's `.claude/settings.json` no longer denies `git push`; the guard still refuses pushes to main, force pushes and branch deletes, and GitHub protects main. The settings that `factory init` installs in your project keep the deny.
 
 ## [0.4.0] - 2026-12-31
