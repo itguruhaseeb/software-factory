@@ -20,7 +20,7 @@ A backlog item goes in. Tested, inspected work comes out on a branch, ready for 
 No model, no API key, no cost. The demo runs the real factory on a sample project. Only the agents are scripted, and one of them misbehaves on purpose.
 
 ```bash
-pip install "claude-software-factory @ git+https://github.com/itguruhaseeb/software-factory@v0.3.2"
+pip install "claude-software-factory @ git+https://github.com/itguruhaseeb/software-factory@v0.4.0"
 factory demo
 ```
 
@@ -73,7 +73,7 @@ You need Python 3.11+, git, Node.js (for the Claude Code CLI that the Agent SDK 
 
 ```bash
 npm install -g @anthropic-ai/claude-code
-pip install "claude-software-factory @ git+https://github.com/itguruhaseeb/software-factory@v0.3.2"
+pip install "claude-software-factory @ git+https://github.com/itguruhaseeb/software-factory@v0.4.0"
 export ANTHROPIC_API_KEY=...
 
 cd path/to/your-repo
@@ -109,12 +109,12 @@ Start small. Point the factory at one narrow kind of work first, such as depende
 The GitHub Action is one step:
 
 ```yaml
-- uses: itguruhaseeb/software-factory@v0.3.2
+- uses: itguruhaseeb/software-factory@v0.4.0
   with:
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-`v0.3.2` is a release tag, so every run uses the same version of the factory. Use `@main` for the newest code.
+`v0.4.0` is a release tag, so every run uses the same version of the factory. Use `@main` for the newest code.
 
 [docs/deploy.md](docs/deploy.md) covers containers, protected branches, Bedrock and Vertex, and every setting in `factory.toml`.
 
