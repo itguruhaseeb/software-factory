@@ -12,6 +12,7 @@ from .. import features as F
 from ..evidence import load_guide
 from ..report import _jsonl
 from .harness import report
+from .jobs import workspace_config
 from .auth import ROLES
 from .ui import (ACTIVE, bare, LABELS, SOURCES, ago, badge, e, empty, icon, progress, ring, shell, stepper)
 
@@ -35,7 +36,7 @@ def summary(r: dict) -> dict:
     out = {"total": len(feats), "passing": sum(f.passes for f in feats), "confidence": None}
     if feats and r["status"] in ("done", "needs_attention"):
         try:
-            h = report(workspace(r))
+            h = report(workspace(r), workspace_config(workspace(r)))
             scores = [f["confidence"] for f in h["features"]]
             out["confidence"] = round(sum(scores) / len(scores)) if scores else None
         except Exception:   # a damaged workspace must not break the list
@@ -339,7 +340,7 @@ def _loop(rs: list[dict], status: str) -> str:
 
 
 def _harness(rid: int, repo: Path) -> str:
-    h = report(repo)
+    h = report(repo, workspace_config(repo))
     rows = []
     for f in h["features"]:
         checks = "".join(f'<li><span class="{"ok" if c["held"] else "no"}">{"✓" if c["held"] else "✗"}</span><span><b>{e(c["name"])}</b> '

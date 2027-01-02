@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -37,6 +38,8 @@ class Config:
     merge: str = "branch"                   # "branch": leave a branch for a PR. "local": merge into the base branch.
     base_branch: str = "main"
     remote: str = "origin"                  # the remote that holds the review branches
+    state: str = "base"                     # where the run log lives. "base": on the base branch. "branch": on state_branch.
+    state_branch: str = "factory-state"     # the branch for state = "branch". The factory owns it. Nobody reviews it.
     agent: str = "claude"                   # "claude", "scripted", or "package.module:function" for your own runner
     agent_script: str | None = None         # the script file for agent = "scripted"
     allowed_registries: list[str] = field(default_factory=lambda: list(DEFAULT_REGISTRIES))  # package hosts installs may use
@@ -49,6 +52,8 @@ class Config:
     screenshot_pages: list[str] = field(default_factory=lambda: ["/"])                     # paths under app_url to photograph
     app_start_timeout_s: int = 60           # how long the app may take to answer before the screenshots give up
     warnings: list[str] = field(default_factory=list, repr=False, compare=False)
+    # Not a key of the file. A branch that no agent may write, set by code for a run whose own state is "base".
+    guarded_branch: str | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def load(cls, repo: Path) -> "Config":
@@ -62,7 +67,7 @@ class Config:
         section = raw.get("factory", {})
         if not isinstance(section, dict):
             raise ConfigError(f"{FILE}: [factory] must be a table")
-        known_fields = {f.name: f for f in fields(cls) if f.name != "warnings"}
+        known_fields = {f.name: f for f in fields(cls) if f.name not in ("warnings", "guarded_branch")}
         known, warnings = {}, []
         if "factory" not in raw and raw:
             warnings.append(f"{FILE} has no [factory] table, so every setting uses its default")
@@ -87,6 +92,29 @@ class Config:
     def _validate(self) -> None:
         if self.merge not in ("branch", "local"):
             raise ConfigError(f'{FILE}: merge must be "branch" or "local", not "{self.merge}"')
+        if self.state not in ("base", "branch"):
+            raise ConfigError(f'{FILE}: state must be "base" or "branch", not "{self.state}"')
+        if self.state == "branch":
+            name = self.state_branch
+            parts = name.split("/")
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", name) or ".." in name \
+                    or any(not part or part.startswith(".") or part.endswith((".", ".lock")) for part in parts):
+                raise ConfigError(f"{FILE}: state_branch must be a plain branch name, not {name!r}")
+            mains = {self.base_branch, "main", "master"}
+            if name in mains | {"HEAD"}:
+                raise ConfigError(f"{FILE}: state_branch must not be the base branch or a main branch ({name}). "
+                                  "The run log needs a branch of its own.")
+            if parts[0] == "factory":
+                raise ConfigError(f"{FILE}: state_branch must not be factory or start with factory/. Those branches "
+                                  "are the plan and the features, and each one gets a pull request.")
+            # git keeps branches as files, so a branch a and a branch a/b cannot both be there
+            if any(name.startswith(main + "/") or main.startswith(name + "/") for main in mains):
+                raise ConfigError(f"{FILE}: state_branch = {name!r} cannot stand next to the base branch or a main "
+                                  "branch: one name is the start of the other.")
+            if self.merge == "local":
+                raise ConfigError(f'{FILE}: state = "branch" does not go with merge = "local". A local merge writes '
+                                  'to the base branch, and state = "branch" is for a base branch that takes pull '
+                                  'requests only. Set merge = "branch".')
         for key in ("gate_runs", "parallel_builders", "max_features_per_run", "max_tries",
                     "builder_max_turns", "inspector_max_turns", "run_timeout_s", "gate_timeout_s"):
             if getattr(self, key) < 1:
@@ -135,6 +163,7 @@ class Config:
             cwd=str(cwd) if cwd else None,
             base_ref=self.base_branch,
             remotes=(self.remote,),
+            state_ref=self.state_branch if self.state == "branch" else self.guarded_branch,
         )
 
 

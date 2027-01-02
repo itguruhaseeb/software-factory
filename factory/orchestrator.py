@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -22,6 +23,8 @@ from .agents import AgentJob, AgentUnavailable, RunResult, prompt, run_agent as 
 from .config import Config, ConfigError
 from .diffcheck import diff_problems, flagged_files
 from .limits import LoopWatch, RunBudget
+from .state import FILES as STATE_FILES
+from .state import LOG_FILE, PLAN_BRANCH, RunState, StateError
 
 READ_TOOLS = ["Read", "Glob", "Grep"]
 BUILD_TOOLS = READ_TOOLS + ["Write", "Edit", "Bash"]
@@ -108,16 +111,17 @@ def cost_report(rows: list[tuple[str, RunResult, bool]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_cost_report(repo: Path, rows: list[tuple[str, RunResult, bool]]) -> None:
+def write_cost_report(where: Path, rows: list[tuple[str, RunResult, bool]]) -> None:
+    """`where` is the folder that holds the run log: the repository, or .factory/state with state = "branch"."""
     if not rows:
         return
-    with (repo / "progress.md").open("a") as f:
+    with (where / LOG_FILE).open("a") as f:
         f.write(cost_report(rows))
 
 
-def log_progress(repo: Path, line: str) -> None:
+def log_progress(where: Path, line: str) -> None:
     stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
-    with (repo / "progress.md").open("a") as f:
+    with (where / LOG_FILE).open("a") as f:
         f.write(f"- {stamp} {line}\n")
 
 
@@ -181,10 +185,8 @@ def new_lines(before: str, after: str, limit: int = 12) -> list[str]:
 
 # ---------------------------------------------------------------- stations
 
-async def intake_and_plan(repo: Path, request: str, cfg: Config, budget: RunBudget | None = None) -> RunResult | None:
-    """Stations 01 and 02: turn a request into a feature list with done rules. Returns the planner's run, if one ran."""
-    if (repo / F.FILE).exists():
-        return None
+async def _run_planner(where: Path, repo: Path, request: str, cfg: Config, budget: RunBudget | None) -> RunResult:
+    """Pay one planner run in `where`, inside the run budget."""
     task = (
         f"REQUEST:\n{request}\n\n"
         f"Write {F.FILE}, progress.md, and init.sh in the repository root, as your instructions describe. "
@@ -194,23 +196,37 @@ async def intake_and_plan(repo: Path, request: str, cfg: Config, budget: RunBudg
     if budget is not None:
         await budget.reserve(need)   # the first agent of a run: the settings check made sure it fits
     try:
-        res = await run_agent("planner", task, repo, cfg, BUILD_TOOLS, "plan",
+        res = await run_agent("planner", task, where, cfg, BUILD_TOOLS, "plan",
                               cfg.builder_max_turns, need, read_only=False, repo=repo)
         counted = counted_cost(res, need)
     finally:
         if budget is not None:
             await budget.settle(need, counted)
+    return res
+
+
+def _usable_plan(where: Path, res: RunResult) -> list[F.Feature]:
+    """Read the plan the planner left in `where`, and make it start as the factory needs it."""
     try:
-        feats = F.load(repo)
+        feats = F.load(where, state={})
     except F.FeatureListError as e:
         raise PlanError(f"The planner wrote a {F.FILE} that cannot be used: {e}") from e
     if not feats:
         raise PlanError(f"The planner did not write a usable {F.FILE}: {res.text[:500]}")
     for f in feats:
         f.passes = False  # nothing starts as passing, whatever the planner wrote
-    F.save(repo, feats)
-    if (repo / "init.sh").exists():
-        (repo / "init.sh").chmod(0o755)
+    F.save(where, feats)
+    if (where / "init.sh").exists():
+        (where / "init.sh").chmod(0o755)
+    return feats
+
+
+async def intake_and_plan(repo: Path, request: str, cfg: Config, budget: RunBudget | None = None) -> RunResult | None:
+    """Stations 01 and 02: turn a request into a feature list with done rules. Returns the planner's run, if one ran."""
+    if (repo / F.FILE).exists():
+        return None
+    res = await _run_planner(repo, repo, request, cfg, budget)
+    feats = _usable_plan(repo, res)
     log_progress(repo, f"PLAN wrote {len(feats)} features, all failing.")
     for name in PLAN_FILES:  # one by one: a missing file must not stop the others
         if (repo / name).exists():
@@ -218,6 +234,56 @@ async def intake_and_plan(repo: Path, request: str, cfg: Config, budget: RunBudg
     G.git(repo, "-c", "user.name=software-factory", "-c", "user.email=factory@localhost",
           "commit", "-m", f"factory: plan {len(feats)} features", check=False)
     return res
+
+
+async def plan_on_branch(repo: Path, request: str, cfg: Config, budget: RunBudget | None,
+                         store: RunState) -> tuple[RunResult, list[F.Feature]]:
+    """state = "branch": the planner works on factory/plan, and the plan waits there for a pull request.
+
+    The branch carries the feature list and init.sh, and nothing else. What the
+    planner wrote in progress.md goes to the run log. When the planner leaves no
+    usable plan, the branch is removed, so the next run can plan again.
+    """
+    wt = G.add_worktree(repo, "plan", cfg.base_branch)
+    kept = False
+    try:
+        log = store.dir / LOG_FILE
+        if log.exists():
+            shutil.copyfile(log, wt / LOG_FILE)
+        before = _read(wt / LOG_FILE)
+        res = await _run_planner(wt, repo, request, cfg, budget)
+        feats = _usable_plan(wt, res)
+        after = _read(wt / LOG_FILE)
+        with log.open("a") as f:
+            f.write(added_text(before, after))
+        G.stay_on_branch(wt, PLAN_BRANCH)                       # a planner that made a branch of its own
+        G.restore_owned(wt, cfg.base_branch, list(STATE_FILES))
+        for name in PLAN_FILES:
+            if name not in STATE_FILES and (wt / name).exists():
+                G.git(wt, "add", name, check=False)
+        said = request.strip()[:4000]
+        # --allow-empty: a planner that already committed its plan still gets the commit that carries the request
+        done = subprocess.run(["git", "-c", "user.name=software-factory", "-c", "user.email=factory@localhost", "commit",
+                               "--allow-empty", "-m", f"factory: plan {len(feats)} features",
+                               *(["-m", f"Request:\n{said}"] if said else [])], cwd=wt, capture_output=True, text=True)
+        if done.returncode != 0 or not G.exists_at(wt, "HEAD", F.FILE):
+            why = (done.stderr or done.stdout).strip().splitlines()[-1:] or [f"{F.FILE} is not in the commit"]
+            raise PlanError(f"The plan could not be committed on {PLAN_BRANCH}: {why[0]}")
+        kept = True
+        return res, feats
+    finally:
+        G.remove_worktree(repo, wt)
+        if not kept:
+            G.delete_branch(repo, PLAN_BRANCH)
+
+
+def added_text(before: str, after: str) -> str:
+    """What a planner added to a copy of the run log. Lines that were there before are not taken twice."""
+    if after.startswith(before):
+        return after[len(before):]
+    old = set(before.splitlines())
+    fresh = [line for line in after.splitlines() if line not in old]
+    return "".join(line + "\n" for line in fresh)
 
 
 def _merge_and_regate(repo: Path, branch: str, feature_id: str, cfg: Config, base_start: str) -> tuple[bool, str]:
@@ -240,13 +306,16 @@ def _merge_and_regate(repo: Path, branch: str, feature_id: str, cfg: Config, bas
 
 async def build_inspect_gate(repo: Path, feat: F.Feature, cfg: Config, sem: asyncio.Semaphore,
                              runs: list[RunResult] | None = None, merge_lock: asyncio.Lock | None = None,
-                             base_start: str = "", budget: RunBudget | None = None) -> Outcome:
+                             base_start: str = "", budget: RunBudget | None = None,
+                             shared_log: Path | None = None) -> Outcome:
     """Stations 03, 04 and 05 for one feature, in its own worktree.
 
     Every agent run is appended to `runs` (when given) for the cost report.
     With a run budget, the feature starts only when the limits of its builder and
     its inspector both fit in what is left. So the run limit holds even when
     several builders run at the same time and every one of them goes wrong.
+    `shared_log` is the run log when it is not on the base branch (state = "branch"):
+    the builder gets a copy to read and to add its notes to.
     """
     runs = runs if runs is not None else []
     merge_lock = merge_lock or asyncio.Lock()
@@ -268,6 +337,8 @@ async def build_inspect_gate(repo: Path, feat: F.Feature, cfg: Config, sem: asyn
             wt = G.add_worktree(repo, feat.id, cfg.base_branch)
             left_alone = flagged_files(wt)   # files git already passes over here, as in a sparse checkout
             before = F.load(wt)
+            if shared_log is not None and shared_log.exists():
+                shutil.copyfile(shared_log, wt / LOG_FILE)
             progress_before = _read(wt / "progress.md")
             task = (
                 f"FEATURE {feat.id}: {feat.description}\n"
@@ -414,8 +485,12 @@ def setup_problem(repo: Path, missing: list[str], cfg: Config) -> str:
     return "\n".join(parts)
 
 
-def write_summary(repo: Path, cfg: Config, outcomes: list[Outcome], total: float, started: float) -> dict:
-    """A machine-readable record of the run, for dashboards and chat hooks."""
+def write_summary(repo: Path, cfg: Config, outcomes: list[Outcome], total: float, started: float,
+                  plan: dict | None = None) -> dict:
+    """A machine-readable record of the run, for dashboards and chat hooks.
+
+    `plan` is set for a run that only wrote a plan (state = "branch"): how many features, and on which branch.
+    """
     summary = {
         "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
         "seconds": round(time.time() - started, 1),
@@ -429,6 +504,8 @@ def write_summary(repo: Path, cfg: Config, outcomes: list[Outcome], total: float
                       "cost_usd": round(o.cost, 2),
                       "branch": o.branch if o.ok and cfg.merge == "branch" else ""} for o in outcomes],
     }
+    if plan:
+        summary["plan"] = plan
     path = repo / ".factory" / "last_run.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(summary, indent=2) + "\n")
@@ -445,12 +522,43 @@ def notify(summary: dict) -> None:
     waiting = f", {summary['not_started']} not started (run budget)" if summary.get("not_started") else ""
     text = (f"software-factory: {summary['passed']} passed, {summary['failed']} failed{waiting}, "
             f"about {summary['cost_usd']:.2f} USD\n" + "\n".join(lines))
+    if summary.get("plan"):
+        text = (f"software-factory: a plan with {summary['plan']['features']} features waits for review on "
+                f"{summary['plan']['branch']}, about {summary['cost_usd']:.2f} USD")
     body = json.dumps({"text": text, **summary}).encode()
     req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
     try:
         urllib.request.urlopen(req, timeout=10).close()
     except Exception as e:  # a chat hook must never fail the run
         print(f"warning: the webhook did not accept the run summary: {e}", file=sys.stderr)
+
+
+def _plan_waits_now(repo: Path, cfg: Config, store: RunState, plan_run: RunResult, feats: list[F.Feature],
+                    started: float) -> int:
+    """state = "branch": the end of a run that wrote the plan. Nothing is built before a person merges it."""
+    log_progress(store.dir, f"PLAN wrote {len(feats)} features, all failing. The plan waits for review on {PLAN_BRANCH}.")
+    write_cost_report(store.dir, [("plan", plan_run, True)])
+    saved = _save_log(store, "factory: plan")
+    print(f"PLAN {len(feats)} features, on the branch {PLAN_BRANCH}. Open a pull request for it into "
+          f"{cfg.base_branch}: `factory pr-body plan` prints the text. Nothing is built until it is merged.")
+    missing = G.not_committed(repo, PLAN_BRANCH, cfg.gate_files)
+    if missing:
+        print(f"warning: the plan has no {', '.join(missing)}, and the test command `{cfg.test_command}` needs "
+              f"{'it' if len(missing) == 1 else 'them'}. Add {'it' if len(missing) == 1 else 'them'} to {PLAN_BRANCH} "
+              "before you merge, or no builder can start.", file=sys.stderr)
+    print(f"Spent about {plan_run.cost:.2f} USD on the plan. Run budget: {cfg.run_budget_usd:.2f} USD.")
+    notify(write_summary(repo, cfg, [], plan_run.cost, started, plan={"features": len(feats), "branch": PLAN_BRANCH}))
+    return EXIT_OK if saved else EXIT_NOT_READY
+
+
+def _save_log(store: RunState, message: str) -> bool:
+    """Commit the run log. A log that cannot be saved is said out loud: the next run would not know this one."""
+    try:
+        store.commit(message)
+        return True
+    except StateError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return False
 
 
 async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int:
@@ -470,7 +578,20 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
             print(f"error: {p}", file=sys.stderr)
         return EXIT_NOT_READY
     G.ignore_factory_dir(repo)
-    if request and not (repo / F.FILE).exists():   # this run plans first: check before the planner is paid
+    store = RunState(repo, cfg)
+    try:
+        store.open()
+    except StateError as e:
+        print(f"error: {e}\nNo agent ran.", file=sys.stderr)
+        return EXIT_NOT_READY
+    planned = (repo / F.FILE).exists()
+    if store.on_branch and planned:
+        G.delete_branch(repo, PLAN_BRANCH)   # the plan is on the base branch now: its branch has done its work
+    elif store.plan_waits():
+        print(f"The plan waits for review on {PLAN_BRANCH}. Merge its pull request into {cfg.base_branch}, "
+              "then run again. No agent ran.")
+        return EXIT_OK
+    if request and not planned:   # this run plans first: check before the planner is paid
         missing = missing_test_setup(repo, cfg, planning=True)
         if missing:
             print(f"error: {setup_problem(repo, missing, cfg)}\nNo agent ran.", file=sys.stderr)
@@ -479,9 +600,12 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
     plan_run: RunResult | None = None
 
     try:
+        if request and store.on_branch and not planned:
+            plan_run, plan = await plan_on_branch(repo, request, cfg, budget, store)
+            return _plan_waits_now(repo, cfg, store, plan_run, plan, started)
         if request:
             plan_run = await intake_and_plan(repo, request, cfg, budget)
-        feats = F.load(repo)
+        feats = store.features(during_run=True)
     except AgentUnavailable as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_AGENT_UNAVAILABLE
@@ -495,8 +619,12 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
         print(f'There is no {F.FILE} yet. Start with: factory run --request "what to build", '
               'or add one feature with: factory add "what a user can do"', file=sys.stderr)
         return EXIT_NOT_READY
+    if store.on_branch and any(G.branch_for(f.id) == PLAN_BRANCH for f in feats):
+        print(f'error: a feature uses the branch {PLAN_BRANCH}, which state = "branch" keeps for the plan. '
+              f"Give that feature another id in {F.FILE}.", file=sys.stderr)
+        return EXIT_NOT_READY
 
-    pending = {f.id for f in feats if not f.passes and G.review_branch_exists(repo, G.branch_for(f.id), cfg.remote)}
+    pending = {f.id for f in feats if not f.passes and store.review_branch_exists(G.branch_for(f.id))}
     if pending:
         print("Waiting for review, skipped: " + ", ".join(sorted(pending)))
     todo = F.next_failing([f for f in feats if f.id not in pending], cfg.max_features_per_run, cfg.max_tries)
@@ -508,11 +636,9 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
         print(f"error: {setup_problem(repo, missing, cfg)}\nNo builder ran and no feature was charged a try.",
               file=sys.stderr)
         if plan_run:   # the plan is committed and the planner was paid: keep its cost in the run log
-            log_progress(repo, f"STOP no builder ran: the test setup is not on {cfg.base_branch} ({', '.join(missing)}).")
-            write_cost_report(repo, [("plan", plan_run, True)])
-            G.git(repo, "add", "progress.md", check=False)
-            G.git(repo, "-c", "user.name=software-factory", "-c", "user.email=factory@localhost",
-                  "commit", "-m", "factory: run log", check=False)
+            log_progress(store.dir, f"STOP no builder ran: the test setup is not on {cfg.base_branch} ({', '.join(missing)}).")
+            write_cost_report(store.dir, [("plan", plan_run, True)])
+            store.commit("factory: run log", names=(LOG_FILE,))
         return EXIT_NOT_READY
 
     sem = asyncio.Semaphore(cfg.parallel_builders)
@@ -522,7 +648,8 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
 
     async def one(feat: F.Feature) -> Outcome:
         try:
-            return await build_inspect_gate(repo, feat, cfg, sem, runs[feat.id], merge_lock, base_start, budget)
+            return await build_inspect_gate(repo, feat, cfg, sem, runs[feat.id], merge_lock, base_start, budget,
+                                            store.dir / LOG_FILE if store.on_branch else None)
         except AgentUnavailable:
             raise
         except Exception as e:  # one broken feature must not take the others down
@@ -544,7 +671,7 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
     for o in outcomes:
         f = by_id[o.feature_id]
         if not o.started:   # the run budget had no room: nothing ran, so nothing is charged
-            log_progress(repo, f"WAIT {o.feature_id}: {o.note}")
+            log_progress(store.dir, f"WAIT {o.feature_id}: {o.note}")
             print(f"WAIT {o.feature_id}: {o.note}")
             continue
         total += o.cost
@@ -555,17 +682,17 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
         if not o.ok or cfg.merge == "local":
             G.delete_branch(repo, G.branch_for(o.feature_id))  # failed work never waits for review
         first = o.note.splitlines()[0] if o.note else ""
-        log_progress(repo, f"{'PASS' if o.ok else 'FAIL'} {o.feature_id}: {first}")
+        log_progress(store.dir, f"{'PASS' if o.ok else 'FAIL'} {o.feature_id}: {first}")
         for note in o.notes:  # the builder's own words; a failed try is marked, so nobody reads it as fact
-            log_progress(repo, f"NOTE {o.feature_id} (try {f.tries}{'' if o.ok else ', failed'}): {note}")
+            log_progress(store.dir, f"NOTE {o.feature_id} (try {f.tries}{'' if o.ok else ', failed'}): {note}")
         print(f"{'PASS' if o.ok else 'FAIL'} {o.feature_id}: {first}")
     built = [o for o in outcomes if o.started]
-    write_cost_report(repo, ([("plan", plan_run, True)] if plan_run else [])
+    write_cost_report(store.dir, ([("plan", plan_run, True)] if plan_run else [])
                       + [(o.feature_id, r, o.ok) for o in built for r in runs[o.feature_id]])
-    F.save_state(repo, feats, {o.feature_id: "pass" if o.ok else "fail" for o in built})
-    G.git(repo, "add", "progress.md", F.STATE_FILE, check=False)
-    G.git(repo, "-c", "user.name=software-factory", "-c", "user.email=factory@localhost",
-          "commit", "-m", "factory: run log", check=False)
+    F.save_state(store.dir, feats, {o.feature_id: "pass" if o.ok else "fail" for o in built})
+    saved = _save_log(store, "factory: run log")
     print(f"Spent about {total:.2f} USD on {len(built)} features. Run budget: {cfg.run_budget_usd:.2f} USD.")
     notify(write_summary(repo, cfg, outcomes, total, started))
+    if not saved:
+        return EXIT_NOT_READY
     return EXIT_OK if all(o.ok for o in built) else EXIT_FEATURE_FAILED

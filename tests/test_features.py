@@ -83,3 +83,17 @@ def test_bad_files_give_clear_errors(tmp_path):
 def test_next_id():
     assert F.next_id([]) == "F001"
     assert F.next_id([F.Feature("F001", "a"), F.Feature("F007", "b"), F.Feature("login", "c")]) == "F008"
+
+
+def test_the_tries_can_come_from_somewhere_else(tmp_path):
+    """state = "branch": the bookkeeping is not a file next to the feature list."""
+    write(tmp_path, [{"id": "F1", "description": "a", "steps": ["s"]}, {"id": "F2", "description": "b"}])
+    (tmp_path / F.STATE_FILE).write_text(json.dumps({"features": {"F1": {"tries": 9}}}))
+    kept_elsewhere = F.parse_state(json.dumps({"features": {"F2": {"tries": 2, "last_reason": "a test failed"}}}))
+    feats = F.load(tmp_path, state=kept_elsewhere)
+    assert [(f.id, f.tries, f.last_reason) for f in feats] == [("F1", 0, ""), ("F2", 2, "a test failed")]
+    assert [f.tries for f in F.load(tmp_path)] == [9, 0]                    # left out: the file in the folder, as before
+    assert [f.tries for f in F.load(tmp_path, state={})] == [0, 0]          # an empty one is not "left out"
+    for text in (None, "", "{not json", "[]", '{"features": []}'):          # text that cannot be used counts as empty
+        assert F.parse_state(text) == {}
+    assert [f.id for f in F.parse('[{"id": "F1", "description": "a"}]')] == ["F1"]

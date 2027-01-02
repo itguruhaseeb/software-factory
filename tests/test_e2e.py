@@ -4,11 +4,17 @@ No model runs here. Everything else is the real factory: worktrees, the guard,
 the audit log, the gate, the inspector's checks, retries, review branches and merges.
 """
 import json
+import os
 import subprocess
+import sys
+from pathlib import Path
 
-from conftest import git
+from conftest import Line, git
+from factory import demo
 from factory import features as F
 from factory import gitops as G
+from factory import state as S
+from factory.cli import main
 from factory.orchestrator import EXIT_AGENT_UNAVAILABLE, EXIT_FEATURE_FAILED, EXIT_NOT_READY, EXIT_OK
 
 REQUEST = "Totals for each category, entries between two days, and the largest categories."
@@ -593,3 +599,365 @@ def test_a_file_that_git_ignores_is_left_to_the_setup_step(line):
     git(ln.repo, "commit", "-q", "-m", "a submodule")                        # its files are in another repository
     cfg.test_command = "bash shared/ci/run.sh && bash shared/run.sh"
     assert missing_test_setup(ln.repo, cfg) == ["shared/run.sh"]
+
+
+# ---------------------------------------------------------------- state = "branch": a base branch that takes pull requests only
+
+ROOT = Path(__file__).parents[1]
+STATE_TOML = '[factory]\nstate = "branch"\nmerge = "branch"\n'
+REFUSE_MAIN = ('#!/bin/sh\nwhile read old new ref; do\n  if [ "$ref" = "refs/heads/main" ]; then\n'
+               '    echo "main is protected: open a pull request" >&2\n    exit 1\n  fi\ndone\n')
+
+
+def _project(path: Path, toml: str = STATE_TOML) -> Path:
+    """The sample project, with a factory.toml that is committed, as a team would have it."""
+    repo = demo.prepare(path)
+    (repo / "factory.toml").write_text(toml)
+    git(repo, "commit", "-q", "-am", "factory settings")
+    return repo
+
+
+def _protected_remote(tmp_path: Path) -> Path:
+    """A bare remote that holds the project and refuses every push to main, as a fully protected branch does."""
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+    git(_project(tmp_path / "seed"), "push", "-q", str(remote), "main")
+    (remote / "hooks" / "pre-receive").write_text(REFUSE_MAIN)
+    (remote / "hooks" / "pre-receive").chmod(0o755)
+    _remote(remote, "config", "core.hooksPath", str(remote / "hooks"))       # whatever this machine sets for all repositories
+    return remote
+
+
+def _remote(remote: Path, *args: str) -> str:
+    return git(remote, "--git-dir", str(remote), *args)
+
+
+def _merge_on_remote(remote: Path, branch: str, tmp_path: Path) -> None:
+    """What the Merge button does: the server merges the branch into main and deletes it. Nobody pushes to main."""
+    work = tmp_path / f"merge-{branch.replace('/', '-')}"
+    subprocess.run(["git", "clone", "-q", str(remote), str(work)], check=True)
+    git(work, "merge", "-q", "--no-ff", "-m", f"Merge {branch}", f"origin/{branch}")
+    _remote(remote, "fetch", "-q", str(work), "+main:main")                  # a fetch: the hook only sees pushes
+    _remote(remote, "update-ref", "-d", f"refs/heads/{branch}")
+
+
+def _push_step() -> str:
+    """The shell script of the last step of action.yml, as it is written there."""
+    lines = (ROOT / "action.yml").read_text().splitlines()
+    name = next(i for i, text in enumerate(lines) if "Open a pull request per passing feature" in text)
+    run = next(i for i in range(name, len(lines)) if lines[i].strip() == "run: |")
+    indent = len(lines[run]) - len(lines[run].lstrip()) + 2
+    body = []
+    for text in lines[run + 1:]:
+        if text.strip() and len(text) - len(text.lstrip()) < indent:
+            break
+        body.append(text[indent:])
+    return "\n".join(body) + "\n"
+
+
+class Job:
+    """One CI job: a fresh clone, one factory run, then the last step of the action."""
+
+    def __init__(self, tmp_path: Path, remote: Path, name: str, builders: dict | None = None, shallow: bool = False,
+                 **settings):
+        self.tmp, self.repo = tmp_path, tmp_path / name
+        source = ["--depth", "1", f"file://{remote}"] if shallow else [str(remote)]
+        subprocess.run(["git", "clone", "-q", *source, str(self.repo)], check=True)
+        self.start = git(self.repo, "rev-parse", "HEAD")
+        self.line = Line(self.repo, _with_demo_inspectors(builders or {}), **settings)
+
+    def run(self, request: str | None = None) -> int:
+        return self.line.run(request)
+
+    def built(self) -> set[str]:
+        return {r["feature"] for r in self.line.audit() if r["role"] == "builder"}
+
+    def tries(self) -> dict[str, int]:
+        return {f.id: f.tries for f in S.features(self.repo, self.line.cfg())}
+
+    def push(self) -> subprocess.CompletedProcess:
+        """Run the action's last step here, with stand-ins for `gh` and the runner."""
+        tools = self.tmp / "bin"
+        tools.mkdir(exist_ok=True)
+        for name, target in (("gh", f'"{Path(__file__).parent / "fake_gh.py"}"'), ("factory", "-m factory")):
+            (tools / name).write_text(f'#!/bin/sh\nexec "{sys.executable}" {target} "$@"\n')
+            (tools / name).chmod(0o755)
+        env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}", RUNNER_TEMP=str(self.tmp),
+                   GH_TOKEN="none", FACTORY_PUSH_LOG="true", FAKE_GH_FILE=str(self.tmp / "pulls.json"))
+        env.pop("FACTORY_AGENT", None)
+        return subprocess.run(["bash", "-eo", "pipefail", "-c", _push_step()], cwd=self.repo, env=env,
+                              capture_output=True, text=True)
+
+    def untouched(self) -> bool:
+        """The run left the checkout as the clone made it: same commit on main, nothing changed, nothing staged."""
+        return git(self.repo, "rev-parse", "main") == self.start and git(self.repo, "status", "--porcelain") == ""
+
+
+def _pulls(tmp_path: Path) -> list[dict]:
+    path = tmp_path / "pulls.json"
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def _demo_script() -> dict:
+    return json.loads((demo.package_dir() / "script.json").read_text())
+
+
+def _try(n: int, fid: str) -> list[dict]:
+    """The builder's work for one try of a feature, from the demo script. A job has no memory but git,
+    so each job is told which try it plays."""
+    tries = _demo_script()["builder"][fid]
+    return [tries[min(n, len(tries)) - 1]]
+
+
+def _with_demo_inspectors(builders: dict) -> dict:
+    """A script with the demo's inspectors, who check more than the builder's own tests."""
+    return script(builders, _demo_script()["inspector"])
+
+
+def test_a_base_branch_that_nobody_may_push_to(tmp_path, capsys):
+    """state = "branch" on a remote that refuses every push to main, with a fresh clone for every job.
+
+    The plan comes as a pull request and nothing is built before it is merged. The run log and the
+    tries live on the state branch, so they are counted from job to job. A feature that waits for review
+    is not built again, also in a shallow clone of one branch. And main only moves when a person merges.
+    """
+    remote = _protected_remote(tmp_path)
+    seed_main = _remote(remote, "rev-parse", "main")
+    probe = tmp_path / "probe"
+    subprocess.run(["git", "clone", "-q", str(remote), str(probe)], check=True)
+    git(probe, "commit", "-q", "--allow-empty", "-m", "a direct commit")
+    refused = subprocess.run(["git", "push", "origin", "main"], cwd=probe, capture_output=True, text=True)
+    assert refused.returncode != 0 and "main is protected" in refused.stderr   # the remote does what it says
+
+    # job 1: the request comes in. The planner is the only agent, and its plan goes to a branch.
+    job = Job(tmp_path, remote, "job1")
+    assert job.run(REQUEST) == EXIT_OK
+    assert "PLAN 3 features, on the branch factory/plan" in capsys.readouterr().out
+    assert {r["role"] for r in job.line.audit()} == {"planner"}
+    assert job.untouched() and not (job.repo / "feature_list.json").exists()
+    assert git(job.repo, "diff", "--name-only", "main...factory/plan").split() == ["feature_list.json"]
+    step = job.push()
+    assert step.returncode == 0, step.stderr
+    assert _remote(remote, "for-each-ref", "--format=%(refname:short)", "refs/heads").split() == \
+        ["factory-state", "factory/plan", "main"]
+    plan = _pulls(tmp_path)[0]
+    assert (plan["head"], plan["base"], plan["title"]) == ("factory/plan", "main", "factory: plan")
+    assert "A plan with 3 features" in plan["body"] and "Nothing is built until this pull request is merged" in plan["body"]
+    assert "> " + REQUEST in plan["body"] and "- [ ] An empty list gives an empty dict" in plan["body"]
+
+    # job 2: the schedule fires before anyone merged the plan. No agent is paid, with or without a request.
+    job = Job(tmp_path, remote, "job2", shallow=True)
+    assert job.run() == EXIT_OK and job.run(REQUEST) == EXIT_OK
+    assert capsys.readouterr().out.count("The plan waits for review on factory/plan") == 2
+    assert job.line.audit() == [] and job.push().returncode == 0 and len(_pulls(tmp_path)) == 1
+
+    _merge_on_remote(remote, "factory/plan", tmp_path)                       # a person reviews the plan and merges it
+    planned_main = _remote(remote, "rev-parse", "main")
+
+    # job 3: three builders. F001 passes, the inspector fails F002, the gate fails F003.
+    job = Job(tmp_path, remote, "job3", {fid: _try(1, fid) for fid in ("F001", "F002", "F003")}, shallow=True)
+    assert job.run() == EXIT_FEATURE_FAILED
+    assert job.built() == {"F001", "F002", "F003"} and job.tries() == {"F001": 1, "F002": 1, "F003": 1}
+    assert job.untouched()                                                   # no run log commit on main, no stray file
+    assert git(job.repo, "diff", "--name-only", "main...factory/F001").split() == \
+        ["feature_list.json", "tally/categories.py", "tests/test_categories.py"]
+    log = git(job.repo, "show", "factory-state:progress.md")
+    assert "PLAN wrote 3 features" in log and "Plan written. Nothing built yet." in log   # the planner's own lines
+    assert "NOTE F001 (try 1): Built by_category" in log and "FAIL F002: Inspector failed it" in log
+    assert job.push().returncode == 0
+    assert [p["head"] for p in _pulls(tmp_path)] == ["factory/plan", "factory/F001"]
+    assert "This was try" in _pulls(tmp_path)[1]["body"]
+
+    # job 4: a shallow clone of one branch holds no factory/F001. The remote is asked, and F001 is left alone.
+    job = Job(tmp_path, remote, "job4", {"F001": _try(1, "F001"), "F002": _try(2, "F002"), "F003": _try(2, "F003")},
+              shallow=True)
+    assert "factory/F001" not in git(job.repo, "branch", "--all")             # the clone has never heard of it
+    assert job.tries() == {"F001": 0, "F002": 0, "F003": 0}                  # before the run, this clone knows nothing
+    assert job.run() == EXIT_FEATURE_FAILED
+    assert "Waiting for review, skipped: F001" in capsys.readouterr().out
+    assert job.built() == {"F002", "F003"} and job.tries() == {"F001": 1, "F002": 2, "F003": 2}
+    assert job.untouched() and job.push().returncode == 0
+
+    # job 5: the third try of F003 passes. Job 6 finds nothing to do.
+    job = Job(tmp_path, remote, "job5", {"F003": _try(3, "F003")})
+    assert job.tries() == {"F001": 1, "F002": 2, "F003": 2}                  # a full clone reads the state branch at once
+    assert job.run() == EXIT_OK and job.built() == {"F003"} and job.tries()["F003"] == 3
+    assert job.push().returncode == 0
+    job = Job(tmp_path, remote, "job6", shallow=True)
+    assert job.run() == EXIT_OK and job.built() == set() and job.push().returncode == 0
+
+    assert [p["head"] for p in _pulls(tmp_path)] == ["factory/plan", "factory/F001", "factory/F002", "factory/F003"]
+    assert _remote(remote, "rev-parse", "main") == planned_main != seed_main  # main moved once: the merge of the plan
+    assert _remote(remote, "ls-tree", "--name-only", "factory-state").split() == ["factory_state.json", "progress.md"]
+    assert _remote(remote, "log", "--format=%s", "factory-state").split("\n") == \
+        ["factory: run log"] * 3 + ["factory: plan"]                         # one commit for each run that did something
+    for branch in ("factory/F001", "factory/F002", "factory/F003"):          # each pull request merges cleanly
+        _merge_on_remote(remote, branch, tmp_path)
+    final = tmp_path / "final"
+    subprocess.run(["git", "clone", "-q", str(remote), str(final)], check=True)
+    assert all(f.passes for f in F.load(final)) and not (final / "progress.md").exists()
+    assert subprocess.run("./init.sh test", shell=True, cwd=final).returncode == 0
+
+
+def test_the_action_fails_when_the_run_log_cannot_be_pushed(tmp_path):
+    """A rule that also protects the state branch would lose the tries without a word. The step says so and fails."""
+    remote = _protected_remote(tmp_path)
+    hook = remote / "hooks" / "pre-receive"
+    hook.write_text(REFUSE_MAIN.replace('"refs/heads/main"', '"refs/heads/factory-state"'))
+    job = Job(tmp_path, remote, "job1")
+    assert job.run(REQUEST) == EXIT_OK
+    step = job.push()
+    assert step.returncode == 1 and "::error::The run log could not be pushed to the branch factory-state" in step.stdout
+    assert [p["head"] for p in _pulls(tmp_path)] == ["factory/plan"]         # the work that was paid for is still sent
+
+
+def test_state_on_a_branch_with_no_remote(tmp_path, capsys):
+    """One machine, no remote: the state branch is local. The plan is merged by hand, and tries are counted."""
+    repo = _project(tmp_path / "solo")
+    ln = Line(repo, _with_demo_inspectors({"F002": _try(1, "F002") + _try(2, "F002")}), max_features_per_run=2)
+    assert ln.run(REQUEST) == EXIT_OK
+    assert ln.run() == EXIT_OK and "The plan waits for review on factory/plan" in capsys.readouterr().out
+    assert main(["status", "--repo", str(repo)]) == 0
+    assert "A plan waits for review on factory/plan" in capsys.readouterr().out
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge the plan", "factory/plan")
+
+    assert ln.run() == EXIT_FEATURE_FAILED                                    # F001 passes, F002 fails its first try
+    assert git(repo, "branch", "--list", "factory/*", "--format=%(refname:short)").split() == ["factory/F001"]
+    assert {f.id: f.tries for f in S.features(repo, ln.cfg())} == {"F001": 1, "F002": 1, "F003": 0}
+    assert git(repo, "status", "--porcelain") == "" and git(repo, "log", "-1", "--format=%s") == "merge the plan"
+    assert ln.run() == EXIT_OK                                                # F002 again, and F003
+    assert {f.id: f.tries for f in S.features(repo, ln.cfg())} == {"F001": 1, "F002": 2, "F003": 1}
+    assert main(["status", "--repo", str(repo)]) == 0
+    assert "[r] F002  tries=2" in capsys.readouterr().out
+    from factory.report import collect
+    assert collect(repo)["agent_runs"] == 9                                   # the report reads the log from the branch
+
+
+def test_a_remote_that_does_not_answer_stops_the_run_before_any_agent(tmp_path, capsys):
+    """Without the state branch a run cannot know the tries or the open pull requests. It must not guess."""
+    remote = _protected_remote(tmp_path)
+    job = Job(tmp_path, remote, "job1")
+    git(job.repo, "config", "remote.origin.url", str(tmp_path / "gone.git"))
+    assert job.run(REQUEST) == EXIT_NOT_READY
+    err = capsys.readouterr().err
+    assert 'state = "branch": the remote origin did not answer (fatal:' in err and "No agent ran." in err
+    assert job.line.audit() == [] and not git(job.repo, "branch", "--list", "factory/*")
+
+
+def test_runs_on_both_sides_are_not_merged_by_a_guess(tmp_path, capsys):
+    """This clone has a run that was never pushed, and the remote has another one. The run stops and says what to do."""
+    remote = _protected_remote(tmp_path)
+    first = Job(tmp_path, remote, "job1")
+    assert first.run(REQUEST) == EXIT_OK and first.push().returncode == 0
+    _merge_on_remote(remote, "factory/plan", tmp_path)
+    late = Job(tmp_path, remote, "late", max_features_per_run=1)
+    assert late.run() == EXIT_OK and late.built() == {"F001"}                 # a run whose log is never pushed
+    other = Job(tmp_path, remote, "other", max_features_per_run=2)
+    assert other.run() == EXIT_OK and other.built() == {"F001", "F002"} and other.push().returncode == 0
+    capsys.readouterr()
+    assert late.run() == EXIT_NOT_READY
+    err = capsys.readouterr().err
+    assert "has runs here that origin does not have" in err and "No agent ran." in err
+    assert late.tries() == {"F001": 1, "F002": 0, "F003": 0}                  # its own log is still there
+
+    ahead = Job(tmp_path, remote, "ahead", max_features_per_run=1)
+    assert ahead.run() == EXIT_OK and ahead.built() == {"F003"}               # not pushed: this clone is ahead
+    assert ahead.run() == EXIT_OK and ahead.tries() == {"F001": 1, "F002": 1, "F003": 1}   # and it keeps what it has
+
+
+def test_moving_to_a_state_branch_keeps_the_run_log_and_the_tries(tmp_path):
+    """A repository that ran with state = "base" has its log on main. The first run in the new mode starts from it."""
+    repo = _project(tmp_path / "moved", toml='[factory]\nmerge = "branch"\n')
+    ln = Line(repo, _with_demo_inspectors({"F002": _try(1, "F002")}), max_features_per_run=2)
+    assert ln.run(REQUEST) == EXIT_FEATURE_FAILED                             # state = "base": plan and log on main
+    assert "factory: run log" in git(repo, "log", "--format=%s", "main") and F.load(repo)[1].tries == 1
+    (repo / "factory.toml").write_text(STATE_TOML)
+    git(repo, "commit", "-q", "-am", "keep the run log on a branch")
+    head = git(repo, "rev-parse", "HEAD")
+
+    ln = Line(repo, _with_demo_inspectors({"F002": _try(2, "F002")}), max_features_per_run=1)
+    assert {f.id: f.tries for f in S.features(repo, ln.cfg())} == {"F001": 1, "F002": 1, "F003": 0}
+    assert ln.run() == EXIT_OK                                                # F001 waits for review: F002, second try
+    assert {f.id: f.tries for f in S.features(repo, ln.cfg())} == {"F001": 1, "F002": 2, "F003": 0}
+    assert git(repo, "rev-parse", "HEAD") == head and git(repo, "status", "--porcelain") == ""
+    log = git(repo, "show", "factory-state:progress.md")
+    assert log.count("PASS F001") == 1 and "FAIL F002" in log and "PASS F002" in log   # the old lines came along
+    assert git(repo, "diff", "--name-only", "main...factory/F002").split() == \
+        ["feature_list.json", "tally/dates.py", "tests/test_dates.py"]       # the branch still leaves the old log alone
+
+
+def test_a_state_branch_that_git_cannot_keep_stops_the_run_before_any_agent(tmp_path, capsys):
+    """The name is well formed, but a branch of this repository is in its way. Found after the run, the log would be lost."""
+    repo = _project(tmp_path / "clash")
+    git(repo, "branch", "factory-state/notes")
+    ln = Line(repo, script({}))
+    assert ln.run(REQUEST) == EXIT_NOT_READY
+    err = capsys.readouterr().err
+    assert "state_branch = 'factory-state' cannot be used here: the branch factory-state/notes is in the way" in err
+    assert "No agent ran." in err and ln.audit() == []
+
+
+def test_a_run_log_that_cannot_be_saved_is_said_out_loud(tmp_path, capsys, monkeypatch):
+    repo = _project(tmp_path / "lost")
+    ln = Line(repo, script({}), max_features_per_run=1)
+    assert ln.run(REQUEST) == EXIT_OK
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge the plan", "factory/plan")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("git update-ref failed: cannot lock ref")
+    monkeypatch.setattr(G, "commit_files", broken)
+    assert ln.run() == EXIT_NOT_READY                                         # F001 passed, but the next run would not know
+    err = capsys.readouterr().err
+    assert "The run log could not be saved on the branch factory-state" in err and ".factory/state" in err
+    monkeypatch.undo()
+    assert {f.id: f.tries for f in S.features(repo, ln.cfg())} == {"F001": 0, "F002": 0, "F003": 0}
+
+
+def test_a_planner_that_commits_its_own_plan_is_taken_as_it_is(tmp_path, capsys):
+    """Some planners commit what they wrote. The plan must not be lost because nothing is left to commit."""
+    repo = _project(tmp_path / "eager")
+    commit = {"tool": "Bash", "command": "git add feature_list.json progress.md && "
+                                         "git -c user.name=planner -c user.email=planner@localhost commit -q -m 'my plan'"}
+    eager = script({})
+    eager["planner"] = {"actions": PLAN["actions"] + [commit]}
+    ln = Line(repo, eager)
+    assert ln.run(REQUEST) == EXIT_OK
+    assert [r["blocked"] for r in ln.audit()] == [False, False, False]
+    assert git(repo, "log", "--format=%s", "main..factory/plan").split("\n") == ["factory: plan 3 features", "my plan"]
+    assert git(repo, "diff", "--name-only", "main...factory/plan").split() == ["feature_list.json"]   # the log is not in it
+    capsys.readouterr()
+    assert main(["pr-body", "plan", "--repo", str(repo)]) == 0
+    body = capsys.readouterr().out
+    assert "A plan with 3 features" in body and "> " + REQUEST in body
+    assert "Plan written. Nothing built yet." in git(repo, "show", "factory-state:progress.md")
+
+
+def test_the_planner_adds_to_the_run_log_and_never_doubles_it():
+    from factory.orchestrator import added_text
+    old = "# Progress\n\n- 1 PLAN wrote 3 features\n- 2 PASS F001\n"
+    assert added_text(old, old + "Plan written.\n") == "Plan written.\n"
+    assert added_text("", "# Progress\nPlan written.\n") == "# Progress\nPlan written.\n"
+    assert added_text(old, old) == ""
+    # a planner that wrote a line above the old log: only its own lines are taken, not the whole log again
+    assert added_text(old, "Second plan.\n" + old + "Plan written.\n") == "Second plan.\nPlan written.\n"
+    assert added_text(old, "A log of my own\n") == "A log of my own\n"
+
+
+def test_a_feature_may_not_take_the_branch_of_the_plan(tmp_path, capsys):
+    repo = _project(tmp_path / "clash")
+    assert main(["add", "A thing", "--id", "plan", "--step", "it works", "--repo", str(repo)]) == 0
+    assert Line(repo, script({})).run() == EXIT_NOT_READY
+    assert "a feature uses the branch factory/plan" in capsys.readouterr().err
+
+
+def test_the_state_commit_touches_nothing_that_is_checked_out(tmp_path):
+    repo = _project(tmp_path / "plumb")
+    (repo / "notes.txt").write_text("work in progress\n")                    # a person's own change, not committed
+    git(repo, "add", "notes.txt")
+    head, index = git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain")
+    first = G.commit_files(repo, "factory-state", {"progress.md": "one\n", "factory_state.json": "{}\n"}, "factory: run log")
+    assert G.commit_files(repo, "factory-state", {"progress.md": "one\n", "factory_state.json": "{}\n"}, "again") == first
+    second = G.commit_files(repo, "factory-state", {"progress.md": "one\ntwo\n", "factory_state.json": "{}\n"}, "more")
+    assert git(repo, "rev-parse", f"{second}^") == first and G.show(repo, "factory-state", "progress.md") == "one\ntwo\n"
+    assert (git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain")) == (head, index)
+    assert git(repo, "symbolic-ref", "--short", "HEAD") == "main" and not (repo / "progress.md").exists()

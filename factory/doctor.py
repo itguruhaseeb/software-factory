@@ -12,6 +12,7 @@ from . import gitops as G
 from .config import FILE as CONFIG_FILE
 from .config import Config, ConfigError
 from .orchestrator import commit_command, missing_test_setup
+from .state import PLAN_BRANCH
 
 OK, WARN, FAIL = "ok", "warn", "FAIL"
 
@@ -62,6 +63,7 @@ def checks(repo: Path, run_tests: bool = False) -> list[tuple[str, str, str]]:
         out.append(_line(OK, "the working tree is clean"))
 
     out.extend(spend_lines(cfg))
+    out.extend(state_lines(repo, cfg))
 
     if cfg.test_command.startswith("./init.sh"):
         init = repo / "init.sh"
@@ -149,6 +151,32 @@ def commit_lines(repo: Path, cfg: Config) -> list[tuple[str, str, str]]:
             why += f". A fresh clone runs with the default settings, not with your {CONFIG_FILE}"
         out.append(_line(WARN, f"{' and '.join(loose)} {'is' if one else 'are'} not committed on {cfg.base_branch}",
                          f"Run: {commit_command(loose)}. {why}."))
+    return out
+
+
+def state_lines(repo: Path, cfg: Config) -> list[tuple[str, str, str]]:
+    """state = "branch": can a run read its run log? It asks the remote, as a run does, and fetches nothing."""
+    if cfg.state != "branch":
+        return []
+    branch, remote = cfg.state_branch, cfg.remote
+    out = [_line(OK, f'state = "branch": the run log is kept on the branch {branch}, and the plan waits on '
+                     f"{PLAN_BRANCH} for a pull request. Nothing is committed to {cfg.base_branch}")]
+    if not G.has_remote(repo, remote):
+        out.append(_line(WARN, f"no remote named {remote}, so the branch {branch} stays on this machine",
+                         f"Add the remote, or set remote in {CONFIG_FILE}. A run in CI reads the run log from there."))
+        return out
+    heads, why = G.remote_heads(repo, remote, [f"refs/heads/{branch}", f"refs/heads/{PLAN_BRANCH}"])
+    if heads is None:
+        out.append(_line(FAIL, f"the remote {remote} did not answer ({why or 'no reason given'}), so a run cannot "
+                               "read its tries and would stop before any agent starts",
+                         "Check the network and the credentials, then run the doctor again."))
+    elif branch in heads:
+        out.append(_line(OK, f"{remote} has the branch {branch}"))
+    else:
+        out.append(_line(OK, f"{remote} has no branch {branch} yet: the first run makes it, and your CI job pushes it"))
+    if heads and PLAN_BRANCH in heads and not G.exists_at(repo, cfg.base_branch, F.FILE):
+        out.append(_line(WARN, f"a plan waits for review on {PLAN_BRANCH}",
+                         f"Merge its pull request into {cfg.base_branch}. No feature is built before that."))
     return out
 
 

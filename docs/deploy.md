@@ -95,7 +95,36 @@ Then:
 
 Each run opens one pull request per passing feature. The description lists the done rules and what checked them. One run spends at most `run_budget_usd` (default 30 USD), so the schedule and that one number give you the most a day can cost. A feature with an open pull request is not built again. To send a feature back to the factory, close its pull request and delete the `factory/<id>` branch.
 
-**Protected base branch.** The factory pushes its run log (`progress.md` and `factory_state.json`) to the base branch after each run. If branch protection refuses that push, the workflow prints a warning, the features still get their pull requests, but tries are not counted between runs. Until the state branch on the roadmap is built, allow the workflow's token to push to the base branch, or run the factory on a branch of its own and set `base_branch` to it.
+**Protected base branch.** By default the factory commits the plan and its run log (`progress.md` and `factory_state.json`) to the base branch, and the action pushes them there after each run. If your rules refuse that push, the workflow prints a warning, the features still get their pull requests, but tries are not counted between runs. Set `state = "branch"` and nothing but reviewed pull requests lands on the base branch: see the next part.
+
+### A base branch that takes pull requests only
+
+For a repository where nobody, not even CI, may push to the base branch, add two lines to `factory.toml`:
+
+```toml
+[factory]
+state = "branch"
+merge = "branch"
+```
+
+What changes:
+
+1. **The run log has a branch of its own.** `progress.md` and `factory_state.json` live on the branch `factory-state` (setting `state_branch`). The factory commits to it with nothing checked out, so your working tree, the index and the base branch are not touched. During a run the two files are in `.factory/state/`, and each builder gets a copy of `progress.md` to read and to add its notes to.
+2. **The plan is a pull request.** A run with a request writes the plan on the branch `factory/plan` and stops there. The action opens a pull request that lists every feature with its done rules. Read them, change them on that branch if they are wrong, and merge. Nothing is built before that. A run that finds the plan still open says so, exits with code 0 and pays no agent. To reject a plan, close the pull request and delete `factory/plan`. The next run with a request plans again.
+3. **After the merge, runs work as before.** Each run builds the next features and opens one pull request for each feature that passes. The action pushes the state branch, not the base branch.
+4. **A run asks the remote what exists.** It reads the state branch and the list of `factory/*` branches from the remote itself. So the tries are right in a fresh clone, and a feature with an open pull request is left alone in a shallow clone too. If the remote does not answer, the run stops with exit code 2 before any agent is paid.
+
+What you set up:
+
+- Leave `factory-state` and `factory/*` out of your branch protection, so the workflow can push them. If the state branch cannot be pushed, the last step of the action fails and says so. The pull requests of that run are still opened.
+- Nobody reviews `factory-state`, and every builder reads the run log on it. Keep other people off it: on GitHub, a ruleset can let only the workflow push to that branch. That rule does not stop an agent inside the job, because the agent works with the job's own access. There the guard is the check. It refuses a git command of an agent that could move, delete or check out the branch, when the command names the branch or reaches it with a star in a refspec. Reading the branch stays allowed. Like the rest of the guard, it reads commands, not script files, so it is not a wall: [SECURITY.md](../SECURITY.md) says what a wall takes.
+- `merge = "local"` does not go with this mode. `factory.toml` is refused when both are set.
+
+Moving a repository that already ran with `state = "base"`: the first run in the new mode starts from the `progress.md` and `factory_state.json` on the base branch, so the run log and the tries come along. After that run you can delete the two files from the base branch with a pull request.
+
+To change the tries of a feature by hand, change `factory_state.json` on the state branch: `git fetch origin factory-state`, `git switch factory-state`, edit, commit, push, and switch back.
+
+What this mode does not cover yet: `factory add` commits to the branch you are on, so use `--no-commit` and open your own pull request. The web app (`factory serve`) keeps each request in a workspace of its own and does not use this setting.
 
 Action inputs:
 
@@ -105,7 +134,7 @@ Action inputs:
 | `anthropic-api-key` | empty | The model key. Leave empty when the job sets cloud provider variables |
 | `working-directory` | `.` | The repository the factory works on |
 | `open-pull-requests` | `true` | Push passing branches and open pull requests |
-| `push-run-log` | `true` | Push the run log to the base branch |
+| `push-run-log` | `true` | Push the run log: to the base branch, or to the state branch with `state = "branch"` |
 | `python-version` | `3.12` | |
 | `node-version` | `22` | |
 | `agent`, `agent-script` | empty | `scripted` and a script file, for a smoke test with no model |
@@ -123,6 +152,14 @@ factory run || [ $? -eq 1 ]      # 1 means a feature failed its checks, which is
 ```
 
 After that, push each `factory/*` branch and open a merge request for it with your platform's tool. `factory pr-body <id>` prints the description.
+
+With `state = "branch"`, also push the state branch after every run. `factory state-branch` prints its name, and prints nothing in the default mode, so one line works for both:
+
+```bash
+state="$(factory state-branch)"; [ -z "$state" ] || git push origin "$state"
+```
+
+In that mode `factory pr-body plan` prints the description for the merge request of the plan.
 
 ## 5. Claude on Amazon Bedrock or Google Vertex AI
 
@@ -209,6 +246,8 @@ All keys go under `[factory]`, except the settings of the web app, which go unde
 | `merge` | `branch` | `branch` leaves `factory/<id>` for a pull request. `local` merges into `base_branch` and tests the merged result |
 | `base_branch` | `main` | The branch work starts from |
 | `remote` | `origin` | The remote that holds review branches |
+| `state` | `base` | Where the run log lives. `base` commits `progress.md` and `factory_state.json` to `base_branch`. `branch` keeps them on `state_branch` and sends the plan as a pull request, so the factory commits nothing to `base_branch`. It needs `merge = "branch"`. See [a base branch that takes pull requests only](#a-base-branch-that-takes-pull-requests-only) |
+| `state_branch` | `factory-state` | The branch for `state = "branch"`. The factory owns it, and the guard keeps agents from moving it. Not `factory` or a name under `factory/`, and not the base branch |
 | `agent` | `claude` | `claude`, `scripted`, or `module:function` |
 | `agent_script` | unset | Script file for `scripted` |
 | `allowed_registries` | PyPI, npm, Yarn | Package hosts installs may use |
@@ -259,5 +298,9 @@ How the spend limits fit together: the Agent SDK holds each agent to its own lim
 | `init.sh is missing, and the test command ... needs it` | The file that `test_command` names is not in the repository. Add it and commit it, or change `test_command`. `factory init` writes `init.sh` |
 | Every feature fails at the gate | Run `./init.sh test` on the base branch yourself. `factory doctor --run-tests` does the same |
 | `changed the test setup: init.sh`, `changed the test settings: ...` or `hid a file from the commit: ...` | A builder changed what the gate runs. If the test setup is wrong, change it yourself on the base branch. The next try starts from there |
-| A feature says `waits for a person` | It is out of tries. Read its last failure in `factory status`, fix the done rules or the code, then lower its `tries` in `factory_state.json` |
+| A feature says `waits for a person` | It is out of tries. Read its last failure in `factory status`, fix the done rules or the code, then lower its `tries` in `factory_state.json`. With `state = "branch"` that file is on the state branch |
+| `The plan waits for review on factory/plan` | `state = "branch"`: merge the pull request of the plan. To reject the plan, close it and delete the branch. No agent ran |
+| `state = "branch": the remote origin did not answer` | The run log and the list of open branches are on the remote, and the run could not read them. Check the network and the credentials of the job. No agent ran |
+| `The branch factory-state has runs here that origin does not have` | This clone ran without pushing its run log, and another run pushed meanwhile. Keep one: the message gives the command for each |
+| The action says `The run log could not be pushed to the branch factory-state` | A rule protects the state branch, or two jobs ran at the same time. Let the workflow push to that branch, and keep the `concurrency` group from the workflow template |
 | A stopped run left worktrees behind | `git worktree prune`, then delete `.factory/worktrees` |

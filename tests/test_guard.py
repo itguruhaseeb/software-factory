@@ -264,3 +264,60 @@ def test_the_files_a_test_command_runs_are_read_from_its_words():
     for command in ["'unbalanced", "./init.sh\u00a0test", 'pytest -k "a\u00a0b"', "sh -c \"sh -c 'sh -c \\\"sh -c x\\\"'\""]:
         assert isinstance(command_files(command), tuple), command
     assert Config(test_command="./init.sh\u00a0test").policy("builder").gate_files == ("init.sh\u00a0test",)
+
+
+def test_the_branch_with_the_run_log_is_read_only_for_agents():
+    """state = "branch": the tries and the run log live on a branch. An agent that could move it could reset its own tries."""
+    policy = Policy(role="builder", state_ref="factory-state")
+    for cmd in [
+        # move it or delete it on the remote
+        "git push origin HEAD:factory-state", "git push origin HEAD:refs/heads/factory-state",
+        "git push origin factory-state", "git -C . push origin +factory-state", "git push origin :factory-state",
+        "git push --delete origin factory-state", "git send-pack . HEAD:refs/heads/factory-state",
+        "x=1; git push origin HEAD:factory-state", "./init.sh test && git push origin HEAD:factory-state",
+        # a refspec with a star reaches it without its whole name
+        "git push --prune origin 'refs/heads/none/*:refs/heads/factory-s*'",
+        "git push origin 'refs/heads/x*:refs/heads/factory-st*'", "git push origin 'refs/heads/*:refs/heads/*'",
+        "git fetch . '+refs/heads/x*:refs/heads/factory-st*'",
+        # move it, delete it or check it out here
+        "git update-ref refs/heads/factory-state HEAD", "git update-ref -d refs/heads/factory-state",
+        "git branch -D factory-state", "git branch -f factory-state HEAD", "git branch -m factory-state old",
+        "git checkout factory-state", "git checkout -B factory-state", "git checkout origin/factory-state",
+        "git switch factory-state", "git switch --create=factory-state", "git symbolic-ref HEAD refs/heads/factory-state",
+        "git fetch origin factory-state:factory-state", "git pull origin main:factory-state",
+        "git worktree add ../log factory-state", "git rebase main factory-state",
+        # orders the guard cannot read
+        "echo 'delete refs/heads/factory-state' | git update-ref --stdin", "git fast-import < dump",
+        'b=factory-state; git branch -D "$b"', "git update-ref refs/heads/$NAME HEAD", "git checkout $(cat name)",
+    ]:
+        verdict = check_tool("Bash", {"command": cmd}, policy=policy)
+        assert not verdict.allowed and "run log" in verdict.reason, cmd
+    # reading it is fine. So is a name that only holds the same letters, a file, and a commit message.
+    for cmd in [
+        "git log factory-state", "git log --oneline -5 origin/factory-state", "git show factory-state:progress.md",
+        "git show factory-state~1:factory_state.json", "git diff main..factory-state", "git rev-parse factory-state",
+        "git fetch origin factory-state", "git fetch origin", "git restore --source=factory-state progress.md",
+        "git push origin factory/F001", "git push origin HEAD:factory-state-notes",
+        "git push origin 'refs/heads/factory/*:refs/heads/factory/*'",
+        "git checkout -b factory-state-of-things", "git checkout -b fix/factory-state", "git checkout -b work",
+        "git checkout -- factory-state", "git checkout -- \"$FILE\"", "git add docs/factory-state", "git add docs/factory-state.md",
+        "git commit -m 'about factory-state'", "git commit -m 'factory-state: say why a run stops'",
+        "git add -A && git commit -m \"$MESSAGE\"", "git branch --list", "git merge factory/F001", "git pull origin main",
+        "git status", "./init.sh test",
+    ]:
+        assert check_tool("Bash", {"command": cmd}, policy=policy).allowed, cmd
+    # a short name: the folder of that name is still a folder
+    short = Policy(role="builder", state_ref="docs")
+    assert not check_tool("Bash", {"command": "git checkout docs"}, policy=short).allowed
+    for cmd in ["git add docs", "git add docs/guide.md", "git checkout -- docs", "git commit -m docs"]:
+        assert check_tool("Bash", {"command": cmd}, policy=short).allowed, cmd
+    assert check_tool("Bash", {"command": "git log factory-state"}, read_only=True,
+                      policy=Policy(role="inspector", state_ref="factory-state")).allowed
+    # with state = "base" there is no such branch, and the name means nothing
+    assert check_tool("Bash", {"command": "git push origin HEAD:factory-state"}, policy=Policy(role="builder")).allowed
+    # the setting reaches every agent, and the Claude Code hook, through the policy
+    assert Config(state="branch", state_branch="ops/factory-log").policy("builder").state_ref == "ops/factory-log"
+    assert Config().policy("builder").state_ref is None
+    named = Policy(role="builder", state_ref="ops/factory-log")
+    assert not check_tool("Bash", {"command": "git push origin HEAD:ops/factory-log"}, policy=named).allowed
+    assert check_tool("Bash", {"command": "git push origin HEAD:ops/factory-logs"}, policy=named).allowed

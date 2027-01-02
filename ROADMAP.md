@@ -6,7 +6,6 @@ This file says what is planned and in what order. Each item links to an issue wh
 
 ## Now (0.4)
 
-- **Work with a fully protected base branch.** Keep the run log and the tries on a state branch that the factory owns, and open the plan as a pull request, so nothing but reviewed pull requests lands on the base branch.
 - **Hidden tests as a gate setting.** A second test suite that no builder can read, copied in only at the gate. The eval kit shows it is the strongest check.
 - **Intake from issue trackers.** `factory intake` turns labeled GitHub issues into features with done rules (#12). Linear and Jira after that.
 - **Publish to PyPI** as `claude-software-factory`, and a container image on GHCR.

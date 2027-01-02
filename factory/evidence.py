@@ -198,7 +198,7 @@ def guide(repo: Path, cfg: Config, request: str = "") -> dict:
     """Write the guide to what was built. Returns it as data; GUIDE.md holds the same as Markdown."""
     from .web.harness import report
 
-    h = report(repo)
+    h = report(repo, cfg)
     steps = {f.id: f.steps for f in F.load(repo)}
     screens = load_screens(repo) or {"pages": [], "skipped": "The screenshot step did not run."}
     passing = [f for f in h["features"] if f["passes"]]

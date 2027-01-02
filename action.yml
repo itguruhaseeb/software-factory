@@ -23,7 +23,7 @@ inputs:
     required: false
     default: "true"
   push-run-log:
-    description: "Push the run log (progress.md, factory_state.json) to the base branch."
+    description: "Push the run log (progress.md, factory_state.json): to the base branch, or to the state branch when factory.toml sets state = \"branch\"."
     required: false
     default: "true"
   python-version:
@@ -114,8 +114,17 @@ runs:
         FACTORY_PUSH_LOG: ${{ inputs.push-run-log }}
       run: |
         base="$(git symbolic-ref --short HEAD)"
+        state="$(factory state-branch || true)"
+        log_lost=""
         if [ "$FACTORY_PUSH_LOG" = "true" ]; then
-          git push origin "HEAD:$base" || echo "::warning::The run log could not be pushed to $base. If the branch is protected, allow this workflow to push to it, or tries are not counted between runs."
+          if [ -n "$state" ]; then
+            # state = "branch": the run log has a branch of its own, and nothing is pushed to the base branch
+            if git show-ref --verify --quiet "refs/heads/$state"; then
+              git push origin "refs/heads/$state:refs/heads/$state" || log_lost="yes"
+            fi
+          else
+            git push origin "HEAD:$base" || echo "::warning::The run log could not be pushed to $base. If the branch is protected, set state = \"branch\" in factory.toml, or allow this workflow to push to it. Until then tries are not counted between runs."
+          fi
         fi
         for b in $(git branch --list 'factory/*' --format='%(refname:short)'); do
           git push --set-upstream origin "$b" --force-with-lease || continue
@@ -124,3 +133,7 @@ runs:
             gh pr create --head "$b" --base "$base" --title "factory: ${b#factory/}" --body-file "$RUNNER_TEMP/pr-body.md" || true
           fi
         done
+        if [ -n "$log_lost" ]; then
+          echo "::error::The run log could not be pushed to the branch $state, so the tries of this run are not counted. Leave $state out of your branch protection, so this workflow can push to it, and do not run two factory jobs at the same time."
+          exit 1
+        fi

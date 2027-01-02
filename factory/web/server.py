@@ -20,7 +20,7 @@ from .auth import CAN_DECIDE, COOKIE, SESSION_DAYS, Users
 from .db import open_database
 from .intake import Settings, Slack, token_ok
 from .sso import SSO, STATE_COOKIE, SSOError, WebSettings, load_web, verified
-from .jobs import Runner, Workspaces
+from .jobs import Runner, Workspaces, workspace_config
 from .store import Store
 
 from . import views
@@ -168,7 +168,7 @@ class App:
         if repo and (repo / F.FILE).exists():
             out["plan"] = [f.spec() | {"passes": f.passes, "tries": f.tries} for f in F.load(repo)]
             if r["status"] in ("building", "done", "needs_attention"):
-                out["harness"] = report(repo)
+                out["harness"] = report(repo, workspace_config(repo))
         return out
 
 
