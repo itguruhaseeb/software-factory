@@ -192,6 +192,65 @@ def test_claude_code_hook_blocks_and_allows(tmp_path):
     assert lonely.returncode == 2 and "not installed" in lonely.stderr
 
 
+def test_state_branch_settings_are_checked(tmp_path, capsys):
+    repo = new_repo(tmp_path / "app")
+    toml = repo / "factory.toml"
+    toml.write_text('[factory]\nstate = "branch"\n')
+    assert main(["state-branch", "--repo", str(repo)]) == 0 and capsys.readouterr().out == "factory-state\n"
+    toml.write_text('[factory]\nstate = "branch"\nstate_branch = "ops/factory-log"\n')
+    assert main(["state-branch", "--repo", str(repo)]) == 0 and capsys.readouterr().out == "ops/factory-log\n"
+    toml.write_text('[factory]\nmerge = "local"\nstate_branch = "main"\n')        # state = "base": the name is not used
+    assert main(["state-branch", "--repo", str(repo)]) == 0 and capsys.readouterr().out == ""
+    for lines, why in [('state = "remote"', 'state must be "base" or "branch"'),
+                       ('state = "branch"\nmerge = "local"', 'does not go with merge = "local"'),
+                       ('state = "branch"\nstate_branch = "main"', "must not be the base branch"),
+                       ('state = "branch"\nbase_branch = "trunk"\nstate_branch = "trunk"', "must not be the base branch"),
+                       ('state = "branch"\nstate_branch = "factory/state"', "must not start with factory/"),
+                       ('state = "branch"\nstate_branch = "-force"', "must be a plain branch name"),
+                       ('state = "branch"\nstate_branch = "a..b"', "must be a plain branch name"),
+                       ('state = "branch"\nstate_branch = "two words"', "must be a plain branch name"),
+                       ('state = "branch"\nstate_branch = "x.lock"', "must be a plain branch name")]:
+        toml.write_text(f"[factory]\n{lines}\n")
+        assert main(["state-branch", "--repo", str(repo)]) == 2, lines
+        assert why in capsys.readouterr().err, lines
+    toml.write_text('[factory]\nstate = "branch"\n')
+    assert main(["pr-body", "plan", "--repo", str(repo)]) == 2                    # no plan was written yet
+    assert "there is no plan on factory/plan" in capsys.readouterr().err
+
+
+def test_doctor_asks_the_remote_for_the_state_branch(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("FACTORY_AGENT", "scripted")
+    monkeypatch.setenv("FACTORY_AGENT_SCRIPT", str(ROOT / "factory" / "demo_project" / "script.json"))
+    repo = new_repo(tmp_path / "app")
+    main(["init", "--repo", str(repo)])
+    (repo / "factory.toml").write_text('[factory]\nstate = "branch"\n')
+    (repo / "init.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "setup")
+    capsys.readouterr()
+
+    assert main(["doctor", "--repo", str(repo)]) == 0
+    out = capsys.readouterr().out
+    assert '[  ok  ] state = "branch": the run log is kept on the branch factory-state' in out
+    assert "[ warn ] no remote named origin, so the branch factory-state stays on this machine" in out
+
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "push", "-q", "origin", "main")
+    assert main(["doctor", "--repo", str(repo)]) == 0
+    assert "[  ok  ] origin has no branch factory-state yet: the first run makes it" in capsys.readouterr().out
+    git(repo, "push", "-q", "origin", "main:factory-state", "main:factory/plan")
+    assert main(["doctor", "--repo", str(repo)]) == 0
+    out = capsys.readouterr().out
+    assert "[  ok  ] origin has the branch factory-state" in out and "[ warn ] a plan waits for review on factory/plan" in out
+
+    git(repo, "config", "remote.origin.url", str(tmp_path / "gone.git"))
+    assert main(["doctor", "--repo", str(repo)]) == 1                             # a run would stop here too
+    out = capsys.readouterr().out
+    assert "[ FAIL ] the remote origin did not answer" in out and "would stop before any agent starts" in out
+
+
 def test_docs_and_the_workflow_template_name_one_release_tag():
     """A team copies these lines. They must all pin the same released version, never a moving branch."""
     import re

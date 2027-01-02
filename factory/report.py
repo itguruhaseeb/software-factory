@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from .config import Config
+from .state import LOG_FILE, RunState
 
 STATES = [  # (state, label, mark, css class)
     ("passing", "Passing", "✓", "good"),
@@ -58,16 +59,16 @@ def _jsonl(path: Path) -> list[dict]:
     return out
 
 
-def collect(repo: Path) -> dict:
+def collect(repo: Path, cfg: Config | None = None) -> dict:
     """Everything the report shows, as plain data. `factory status --json` readers can use it too."""
     from .cli import _status_rows
 
-    cfg = Config.load(repo)
+    cfg = cfg or Config.load(repo)
     rows = _status_rows(repo, cfg)
     audit = _jsonl(repo / ".factory" / "audit.jsonl")
     gate = [g for g in _jsonl(repo / ".factory" / "gate.jsonl") if g.get("kind") == "gate"]
     diff = [g for g in _jsonl(repo / ".factory" / "gate.jsonl") if g.get("kind") == "diff"]
-    progress = (repo / "progress.md").read_text() if (repo / "progress.md").exists() else ""
+    progress = RunState(repo, cfg).saved(LOG_FILE) or ""
     totals = re.findall(r"^Total: ([0-9.]+) USD across (\d+) agent run", progress, re.M)
     unknown = len(re.findall(r"\| unknown \|", progress))
     last = repo / ".factory" / "last_run.json"

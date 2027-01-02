@@ -1,6 +1,7 @@
 # Runs the factory on a schedule and opens one pull request per passing feature.
 # Keep this file at .github/workflows/factory.yml. It needs the ANTHROPIC_API_KEY secret.
 # Protect your base branch with required checks, so a person or CI merges, never the agent.
+# If nobody may push to the base branch, not even this workflow, set state = "branch" in factory.toml.
 name: software-factory
 on:
   schedule:

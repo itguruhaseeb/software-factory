@@ -149,6 +149,7 @@ class Policy:
     cwd: str | None = None                                 # the agent's working tree, to look files up
     base_ref: str | None = None                            # the branch the work started from
     remotes: tuple[str, ...] | list[str] = ("origin",)     # git remotes a push may name
+    state_ref: str | None = None                           # the branch with the run log (state = "branch"): read-only
     extra_main_branches: set[str] = field(default_factory=set)
 
     def hosts(self) -> list[str]:
@@ -519,6 +520,17 @@ GIT_GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", 
 PUSH_WITH_VALUE = {"-o", "--push-option", "--receive-pack", "--exec", "--repo", "--recurse-submodules"}
 
 
+# git commands that read a branch and cannot move it, delete it or write to it
+GIT_BRANCH_READERS = {"log", "show", "diff", "cat-file", "ls-tree", "rev-parse", "rev-list", "merge-base", "ls-remote",
+                      "for-each-ref", "show-ref", "grep", "blame", "shortlog", "describe", "name-rev"}
+
+
+def _names_branch(word: str, branch: str) -> bool:
+    """Does this word of a git command point at `branch`? It may be written as origin/x, refs/heads/x, HEAD:x,
+    x:file, x~1 or main..x. A longer name that only holds it, such as x-notes, is another branch."""
+    return bool(re.search(r"(^|[/:+^~@]|\.\.)" + re.escape(branch) + r"($|[:^~@]|\.\.)", word))
+
+
 def _git_subcommand(words: list[str]) -> tuple[str, list[str]]:
     """Skip git's own options (-C path, -c key=value, --git-dir=...) and return (subcommand, rest)."""
     i = 0
@@ -539,6 +551,9 @@ def _check_git(words: list[str], policy: Policy, read_only: bool) -> Verdict:
         return Verdict(True)
     if read_only and sub in INSPECTOR_GIT:
         return Verdict(False, READ_ONLY_MSG)
+    if policy.state_ref and sub not in GIT_BRANCH_READERS and any(_names_branch(w, policy.state_ref) for w in rest):
+        return _block(f"the branch {policy.state_ref} holds the factory's run log. "
+                      "Read it with git show or git log, and leave it as it is")
     mains = policy.main_branches()
     if sub == "push":
         opts, args, i = [], [], 0

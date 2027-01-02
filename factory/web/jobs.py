@@ -23,6 +23,17 @@ from ..config import Config
 from .store import Store
 
 
+def workspace_config(repo: Path) -> Config:
+    """The settings of one request's workspace.
+
+    A workspace is this request's own copy of the project. Nothing is pushed from it, and a person approves
+    the plan in the app. So its run log stays in the workspace, whatever the project sets for its CI runs.
+    """
+    cfg = Config.load(repo)
+    cfg.state = "base"
+    return cfg
+
+
 @dataclass
 class Workspaces:
     """Where each request's copy of the project lives, and what it is copied from."""
@@ -51,7 +62,7 @@ class Workspaces:
         if self.demo:
             from ..demo import demo_config
             return demo_config(repo)
-        return Config.load(repo)
+        return workspace_config(repo)
 
 
 class _Lines(io.TextIOBase):

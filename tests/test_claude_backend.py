@@ -372,3 +372,33 @@ def test_a_real_process_that_heeds_the_stop_reports_its_cost(line, monkeypatch, 
     r = asyncio.run(agents.run_agent(job))
     assert (r.ok, r.stop, r.cost_known, r.turns) == (False, "loop", True, 4)
     assert r.cost == pytest.approx(0.04) and _gone(pid())
+
+
+# ---------------------------------------------------------------- state = "branch"
+
+def test_the_plan_branch_and_the_state_branch_through_the_sdk(line, monkeypatch):
+    """The planner works in a worktree on factory/plan, where the CLI names every file by its full path.
+    A builder that tries to move the state branch is told no over the wire, and its feature still passes."""
+    from factory import state as S
+    from test_e2e import GOOD, script
+    started = fake_claude.install(monkeypatch)
+    move = {"tool": "Bash", "command": "git push origin HEAD:factory-state"}
+    ln = line(script({"F001": [{"actions": [move] + GOOD["F001"]}]}), agent="claude", state="branch", merge="branch",
+              max_features_per_run=1)
+    assert ln.run(REQUEST) == EXIT_OK
+    planner = started[0]
+    assert planner.job.role == "planner" and planner.options.cwd == str(ln.repo / ".factory" / "worktrees" / "plan")
+    assert planner.denied == [] and planner.job.policy.state_ref == "factory-state"
+    wrote = [Path(r["file"]) for r in ln.audit() if r["role"] == "planner"]
+    assert wrote and all(p.is_absolute() and p.parent == Path(planner.options.cwd) for p in wrote)
+    assert git(ln.repo, "diff", "--name-only", "main...factory/plan").split() == ["feature_list.json"]
+    assert not (ln.repo / "feature_list.json").exists() and git(ln.repo, "status", "--porcelain") == ""
+
+    git(ln.repo, "merge", "-q", "--no-ff", "-m", "merge the plan", "factory/plan")
+    assert ln.run() == EXIT_OK
+    builder = next(p for p in started if p.job.role == "builder")
+    assert [(d[0], d[1]["command"]) for d in builder.denied] == [("Bash", "git push origin HEAD:factory-state")]
+    assert "holds the factory's run log" in builder.denied[0][2]
+    assert [f.tries for f in S.features(ln.repo, ln.cfg())] == [1, 0, 0]       # counted on the state branch
+    assert "PASS F001" in git(ln.repo, "show", "factory-state:progress.md")
+    assert git(ln.repo, "log", "-1", "--format=%s", "main") == "merge the plan"  # no run log commit on main

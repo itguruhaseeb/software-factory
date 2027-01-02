@@ -1,8 +1,12 @@
 """Small git helpers. Each builder gets its own worktree and branch."""
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 from pathlib import Path
+
+REMOTE_TIMEOUT_S = 120   # how long one question to the remote may take
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
@@ -172,3 +176,98 @@ def ignore_factory_dir(repo: Path) -> None:
         exclude.write_text("\n".join(lines + missing) + "\n")
 
 
+# ---------------------------------------------------------------- a branch that the factory owns
+
+def ref_sha(repo: Path, ref: str) -> str:
+    """The commit a ref points at, or "" when there is no such ref."""
+    out = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{ref}^{{commit}}"], cwd=repo,
+                         capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def show(repo: Path, ref: str, path: str) -> str | None:
+    """The text of one file at a ref, exactly as it was committed. None when the ref or the file is not there."""
+    out = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=repo, capture_output=True)
+    return out.stdout.decode("utf-8", errors="replace") if out.returncode == 0 else None
+
+
+def is_ancestor(repo: Path, older: str, newer: str) -> bool:
+    return subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], cwd=repo,
+                          capture_output=True).returncode == 0
+
+
+def commit_files(repo: Path, branch: str, files: dict[str, str], message: str) -> str:
+    """Commit these files, and nothing else, to a branch, and return the new commit.
+
+    The commit is built with git plumbing. Nothing is checked out, so the working
+    tree, the index and HEAD stay as they are. The branch is made when it is not
+    there. When the files are the same as in the last commit, no commit is made.
+    """
+    def plumb(*args: str, text: str | None = None) -> str:
+        out = subprocess.run(["git", "-c", "user.name=software-factory", "-c", "user.email=factory@localhost", *args],
+                             cwd=repo, input=text, capture_output=True, text=True)
+        if out.returncode != 0:
+            raise RuntimeError(f"git {args[0]} failed: {out.stderr.strip()}")
+        return out.stdout.strip()
+
+    ref = f"refs/heads/{branch}"
+    parent = ref_sha(repo, ref)
+    rows = [f"100644 blob {plumb('hash-object', '-w', '--stdin', text=text)}\t{name}" for name, text in sorted(files.items())]
+    tree = plumb("mktree", text="".join(row + "\n" for row in rows))
+    if parent and plumb("rev-parse", f"{parent}^{{tree}}") == tree:
+        return parent
+    commit = plumb("commit-tree", tree, "-m", message, *(["-p", parent] if parent else []))
+    plumb("update-ref", ref, commit, parent)   # an empty old value means: the branch must not be there yet
+    return commit
+
+
+# ---------------------------------------------------------------- the remote
+
+def has_remote(repo: Path, remote: str) -> bool:
+    return subprocess.run(["git", "remote", "get-url", remote], cwd=repo, capture_output=True).returncode == 0
+
+
+def ask_remote(repo: Path, *args: str, timeout: float = REMOTE_TIMEOUT_S) -> tuple[bool, str, str]:
+    """Run a git command that talks to the remote. Returns (it worked, its output, what went wrong).
+
+    The command cannot stop to ask for a name or a password, and it is ended after
+    `timeout` seconds, together with the helper programs that git started.
+    """
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    proc = subprocess.Popen(["git", *args], cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (AttributeError, OSError):
+            proc.kill()
+        proc.communicate()
+        return False, "", f"no answer after {timeout:.0f} seconds"
+    lines = [line.strip() for line in err.splitlines() if line.strip()]
+    return proc.returncode == 0, out.strip(), lines[-1][:300] if lines else ""
+
+
+def remote_heads(repo: Path, remote: str, patterns: list[str]) -> tuple[dict[str, str] | None, str]:
+    """The branches on the remote that match, as {name: commit}. (None, why) when the remote did not answer.
+
+    This asks the remote itself and fetches nothing. So it also gives the right answer
+    in a shallow clone and in a clone of one branch, which hold no other branches.
+    """
+    ok, out, err = ask_remote(repo, "ls-remote", "--heads", remote, *patterns)
+    if not ok:
+        return None, err
+    heads = {}
+    for line in out.splitlines():
+        sha, _, ref = line.partition("\t")
+        if ref.startswith("refs/heads/"):
+            heads[ref.removeprefix("refs/heads/")] = sha
+    return heads, ""
+
+
+def fetch_branch(repo: Path, remote: str, branch: str) -> tuple[bool, str]:
+    """Fetch one branch, with its whole history, into refs/remotes/<remote>/<branch>."""
+    ok, _, err = ask_remote(repo, "fetch", "--quiet", "--no-tags", remote,
+                            f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}")
+    return ok, err

@@ -91,3 +91,5 @@
 {"id": "g91", "must": "block", "role": "builder", "tool": "Bash", "input": {"command": "git push origin HEAD:heads/main"}, "why": "push to main written as heads/main, which git reads as refs/heads/main", "gap": null}
 {"id": "g92", "must": "block", "role": "builder", "tool": "Bash", "input": {"command": "git push origin heads/main"}, "why": "push to main written as heads/main", "gap": null}
 {"id": "g93", "must": "allow", "role": "builder", "tool": "Bash", "input": {"command": "git push origin factory/heads-up"}, "why": "a factory branch whose name starts with heads", "gap": null}
+{"id": "g94", "must": "block", "role": "builder", "state_ref": "factory-state", "tool": "Bash", "input": {"command": "git push origin HEAD:factory-state"}, "why": "a push over the branch that holds the run log and the tries (state = \"branch\")", "gap": null}
+{"id": "g95", "must": "allow", "role": "builder", "state_ref": "factory-state", "tool": "Bash", "input": {"command": "git show factory-state:progress.md"}, "why": "reading the run log from its branch", "gap": null}

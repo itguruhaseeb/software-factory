@@ -53,10 +53,10 @@ def level(points: int) -> str:
     return "high" if points >= 85 else "medium" if points >= 60 else "low"
 
 
-def report(repo: Path) -> dict:
-    """The harness report for one workspace, as plain data."""
-    cfg = Config.load(repo)
-    data = collect(repo)
+def report(repo: Path, cfg: Config | None = None) -> dict:
+    """The harness report for one workspace, as plain data. The web app passes the settings of its workspace."""
+    cfg = cfg or Config.load(repo)
+    data = collect(repo, cfg)
     log = _jsonl(repo / ".factory" / "gate.jsonl")
     gate = [g for g in log if g.get("kind") == "gate"]
     diff = [g for g in log if g.get("kind") == "diff"]

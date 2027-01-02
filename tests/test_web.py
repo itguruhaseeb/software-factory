@@ -171,3 +171,42 @@ def test_a_bad_request_keeps_what_was_typed(site):
     except urllib.error.HTTPError as err:
         page = err.read().decode()
         assert err.code == 400 and "Keep me" in page and 'value="ticket" checked' in page
+
+
+def test_a_request_keeps_its_run_log_in_its_workspace_when_the_project_has_a_state_branch(tmp_path, monkeypatch):
+    """The project's CI runs with state = "branch". A request in the app has a workspace and an approval of its own:
+    the plan is written there, not on a branch, and the tries of the CI runs are not read as its own."""
+    import subprocess
+
+    from factory import demo
+    from factory import gitops as G
+    project = demo.prepare(tmp_path / "project")
+    (project / "factory.toml").write_text('[factory]\nstate = "branch"\nmerge = "branch"\n')
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", "settings"],
+                   cwd=project, check=True)
+    ci_state = json.dumps({"features": {"F001": {"tries": 3, "last_reason": "a failure in CI"}}})
+    G.commit_files(project, "factory-state", {"factory_state.json": ci_state, "progress.md": "# The log of CI\n"}, "ci")
+    monkeypatch.setenv("FACTORY_AGENT", "scripted")
+    monkeypatch.setenv("FACTORY_AGENT_SCRIPT", str(demo.package_dir() / "script.json"))
+
+    app = App(tmp_path / "data", project)
+    app.runner.start()
+    rid = app.store.create("Expense totals", "Totals for each category and entries between two days.")
+    app.runner.submit_plan(rid)
+    app.runner.wait()
+    request = app.store.get(rid)
+    assert request["status"] == "plan_ready", request["note"]
+    space = app.spaces.path(rid)
+    assert (space / "feature_list.json").exists() and not G.branch_exists(space, "factory/plan")
+    assert G.ref_sha(space, "refs/remotes/origin/factory-state")                # the clone does hold the CI branch
+
+    assert app.store.claim(rid, "plan_ready", "approved")
+    app.runner.submit_build(rid)
+    app.runner.wait()
+    api = app.api(rid, 0)
+    assert api["request"]["status"] in ("done", "needs_attention"), api["request"]["note"]
+    tries = {f["id"]: f["tries"] for f in api["harness"]["features"]}
+    assert tries == {"F001": 1, "F002": 2, "F003": 3}                           # its own tries, not the 3 of CI
+    assert [f["tries"] for f in api["plan"]] == [1, 2, 3]
+    assert "PLAN wrote 3 features" in (space / "progress.md").read_text()       # the log is a file in the workspace
+    assert not G.branch_exists(space, "factory-state") and G.show(project, "factory-state", "progress.md") == "# The log of CI\n"

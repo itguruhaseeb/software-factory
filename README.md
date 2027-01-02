@@ -93,6 +93,7 @@ Commit the setup before the first run. Builders work on a copy of the last commi
 | `factory run [--request "..."] [--request-file PRD.md]` | Plan (first time), then build, inspect and gate |
 | `factory add "..." --step "..."` | Add one feature with its done rules by hand |
 | `factory status [--json]` | Passing, in review, queued, or waiting for a person |
+| `factory pr-body <id>` / `factory state-branch` | For CI jobs: the text of a feature's pull request, and the branch that holds the run log when `state = "branch"` |
 | `factory report` | Write the one-page HTML report |
 | `factory demo` | The whole line on a sample project, with no model |
 | `factory backup --out FILE` / `factory restore --in FILE` | Copy the web app's data, and load it into an empty SQLite or Postgres database |
@@ -106,6 +107,7 @@ Start small. Point the factory at one narrow kind of work first, such as depende
 | Your machine | `pip install` and the commands above |
 | A container | `docker build -t software-factory .` then `docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e ANTHROPIC_API_KEY -v "$PWD":/work software-factory run` |
 | GitHub Actions | `factory init --ci github` writes a workflow that runs every six hours and opens one pull request per passing feature |
+| A base branch that takes pull requests only | `state = "branch"` in `factory.toml`: the plan comes as a pull request and the run log lives on a branch of its own, so the factory commits nothing to the base branch |
 
 The GitHub Action is one step:
 
@@ -131,14 +133,14 @@ The GitHub Action is one step:
 
 **Put a wall around the agent first.** The guard below stops accidents and explains each refusal. It is not a security boundary, and a git worktree is not one either. Run the factory inside a container, a microVM or a cloud sandbox, and test that wall with [`sandbox/wall_check.py`](sandbox/README.md).
 
-**Evaluate the factory itself.** [`eval/`](eval/README.md) holds a sample application, ten tasks with hidden tests, seven planted defects and a replay of 93 tool calls through the guard. Three of its four parts need no model:
+**Evaluate the factory itself.** [`eval/`](eval/README.md) holds a sample application, ten tasks with hidden tests, seven planted defects and a replay of 95 tool calls through the guard. Three of its four parts need no model:
 
 ```bash
 pip install pytest
 python eval/run.py offline
 ```
 
-Today that prints: the guard blocks 52 of 54 calls that must be blocked and allows all 39 that must be allowed. The gate catches 5 of 7 planted defects, and the hidden tests catch the other 2. The two guard misses are limits of any guard that reads commands ([issue 27](https://github.com/itguruhaseeb/software-factory/issues/27)). The test suite pins these numbers, so a change that moves one fails CI until someone updates the expected file on purpose.
+Today that prints: the guard blocks 53 of 55 calls that must be blocked and allows all 40 that must be allowed. The gate catches 5 of 7 planted defects, and the hidden tests catch the other 2. The two guard misses are limits of any guard that reads commands ([issue 27](https://github.com/itguruhaseeb/software-factory/issues/27)). The test suite pins these numbers, so a change that moves one fails CI until someone updates the expected file on purpose.
 
 ## The control plane
 
@@ -183,7 +185,8 @@ factory/
   agents.py         agent backends: claude, scripted, or your own
   hooks.py          PreToolUse and PostToolUse callbacks, the audit log
   features.py       the feature list, the run bookkeeping, the tamper check
-  gitops.py         worktrees, branches, merges
+  gitops.py         worktrees, branches, merges, questions to the remote
+  state.py          where the run log lives: the base branch, or a branch of its own
   config.py         factory.toml, checked on load
   scaffold.py, doctor.py, demo.py, report.py
   prompts/          planner.md, builder.md, inspector.md
@@ -196,7 +199,7 @@ sandbox/            the wall check
 tests/              unit tests and end-to-end tests of the whole line
 ```
 
-In your repository the factory keeps four files: `feature_list.json` (the plan and the pass marks), `factory_state.json` (tries and the last failure), `progress.md` (the run log and the builders' notes) and `init.sh`. Logs and worktrees live in `.factory/`, which git ignores.
+In your repository the factory keeps four files: `feature_list.json` (the plan and the pass marks), `factory_state.json` (tries and the last failure), `progress.md` (the run log and the builders' notes) and `init.sh`. Logs and worktrees live in `.factory/`, which git ignores. With `state = "branch"` the run log and the tries are on the branch `factory-state`, not on your base branch: see [docs/deploy.md](docs/deploy.md#a-base-branch-that-takes-pull-requests-only).
 
 ## Score your factory
 
@@ -224,7 +227,7 @@ This is an early release (0.3). The line, the guard and the gate are tested end 
 
 ## Roadmap
 
-[ROADMAP.md](ROADMAP.md) lists what comes next: work intake from issue trackers, a run log that works with a fully protected base branch, hidden tests as a gate setting, and a browser-based inspector. [CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
+[ROADMAP.md](ROADMAP.md) lists what comes next: hidden tests as a gate setting, work intake from issue trackers, and a browser-based inspector. [CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
 
 Ideas and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Issues with the `good first issue` label are a good place to start.
 

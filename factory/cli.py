@@ -20,12 +20,13 @@ from pathlib import Path
 from . import __version__
 from . import features as F
 from . import gitops as G
+from . import state as S
 from .config import Config, ConfigError
 
 
 def _status_rows(repo: Path, cfg: Config) -> list[dict]:
     rows = []
-    for f in F.load(repo):
+    for f in S.features(repo, cfg):
         in_review = not f.passes and G.is_repo(repo) and G.review_branch_exists(repo, G.branch_for(f.id), cfg.remote)
         state = "passing" if f.passes else "in review" if in_review else \
             "blocked" if f.tries >= cfg.max_tries else "queued"
@@ -60,6 +61,10 @@ def cmd_status(a) -> int:
                           "last_run": json.loads(last.read_text()) if last.exists() else None}, indent=2))
         return 0
     if not rows:
+        if G.is_repo(repo) and S.RunState(repo, cfg).plan_waits():
+            print(f"No {F.FILE} on {cfg.base_branch} yet. A plan waits for review on {S.PLAN_BRANCH}: "
+                  "merge its pull request, then run the factory again.")
+            return 0
         print(f'No {F.FILE} here yet. Start with: factory run --request "what to build"')
         return 0
     marks = {"passing": "x", "in review": "r", "queued": " ", "blocked": "!"}
@@ -93,12 +98,45 @@ def cmd_add(a) -> int:
     return 0
 
 
+def _plan_body(repo: Path, cfg: Config) -> int:
+    """Markdown for the pull request of the plan (state = "branch"): every feature with its done rules."""
+    ref = next((r for r in (S.PLAN_BRANCH, f"{cfg.remote}/{S.PLAN_BRANCH}") if G.ref_sha(repo, r)), None)
+    text = G.show(repo, ref, F.FILE) if ref else None
+    if text is None:
+        print(f"error: there is no plan on {S.PLAN_BRANCH}. A run with --request writes one.", file=sys.stderr)
+        return 2
+    feats = F.parse(text)
+    request = G.git(repo, "log", "-1", "--format=%b", ref, check=False).removeprefix("Request:").strip()
+    files = [name for name in (F.FILE, "init.sh") if name in
+             G.git(repo, "diff", "--name-only", f"{cfg.base_branch}...{ref}", check=False).splitlines()]
+    lines = [f"**A plan with {len(feats)} features.** Nothing is built until this pull request is merged.", ""]
+    if request:
+        lines += ["The request:", "", *[f"> {line}" if line else ">" for line in request.splitlines()], ""]
+    lines += ["Read each feature and its done rules. A done rule is what a tester can check. "
+              "If one is wrong or missing, change it on this branch before you merge.", ""]
+    for f in feats:
+        lines += [f"**{f.id}: {f.description}**", *[f"- [ ] {s}" for s in f.steps], ""]
+    if files:
+        lines += [f"This pull request adds or changes: {', '.join(f'`{name}`' for name in files)}.", ""]
+    missing = G.not_committed(repo, ref, cfg.gate_files)
+    if missing:
+        lines += [f"**Not ready to build:** `{'`, `'.join(missing)}` is not on this branch, and the test command "
+                  f"`{cfg.test_command}` needs it. Add it here before you merge.", ""]
+    lines += [f"After the merge, each run of the factory builds up to {cfg.max_features_per_run} features and opens "
+              "one pull request for each feature that passes its tests and its inspection.",
+              "", "The boxes above are for the reviewer."]
+    print("\n".join(lines))
+    return 0
+
+
 def cmd_pr_body(a) -> int:
     """Markdown for the pull request of one passing feature: what was asked, and what checked it."""
     repo = Path(a.repo).resolve()
     cfg = Config.load(repo)
     wanted = a.feature.removeprefix("factory/")
-    feat = next((f for f in F.load(repo) if f.id == wanted or G.branch_for(f.id) == f"factory/{wanted}"), None)
+    if cfg.state == "branch" and f"factory/{wanted}" == S.PLAN_BRANCH:
+        return _plan_body(repo, cfg)
+    feat = next((f for f in S.features(repo, cfg) if f.id == wanted or G.branch_for(f.id) == f"factory/{wanted}"), None)
     if feat is None:
         print(f"error: no feature matches {a.feature}", file=sys.stderr)
         return 2
@@ -134,6 +172,14 @@ def cmd_pr_body(a) -> int:
               "A person or CI merges this pull request. The factory never merges into the base branch in this mode.",
               "", "The boxes above are for the reviewer."]
     print("\n".join(lines))
+    return 0
+
+
+def cmd_state_branch(a) -> int:
+    """Print the branch that holds the run log when state = "branch", and nothing otherwise. For CI jobs."""
+    cfg = Config.load(Path(a.repo).resolve())
+    if cfg.state == "branch":
+        print(cfg.state_branch)
     return 0
 
 
@@ -222,8 +268,13 @@ def main(argv: list[str] | None = None) -> int:
     ad.add_argument("--no-commit", action="store_true", help="write the file but do not commit it")
 
     pb = sub.add_parser("pr-body", help="print a pull request description for one feature (used by the CI action)")
-    pb.add_argument("feature", help="a feature id, or the name of its factory/<id> branch")
+    pb.add_argument("feature", help='a feature id, or the name of its factory/<id> branch. With state = "branch", '
+                                    '"plan" prints the description of the plan')
     pb.add_argument("--repo", default=".")
+
+    sb = sub.add_parser("state-branch", help='print the branch that holds the run log when state = "branch", '
+                                             "and nothing otherwise (used by the CI action)")
+    sb.add_argument("--repo", default=".")
 
     sv = sub.add_parser("serve", help="start the web app: request intake, plan approval, run monitor, harness report")
     sv.add_argument("--project", help="a git repository to build in; each request gets its own copy. "
@@ -284,6 +335,8 @@ def main(argv: list[str] | None = None) -> int:
                          Path(a.config) if a.config else None)
         if a.cmd == "pr-body":
             return cmd_pr_body(a)
+        if a.cmd == "state-branch":
+            return cmd_state_branch(a)
         if a.cmd == "backup":
             return cmd_backup(a)
         if a.cmd == "restore":

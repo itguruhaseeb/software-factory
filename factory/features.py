@@ -56,13 +56,10 @@ class Feature:
                 "description": self.description, "steps": self.steps}
 
 
-def load(repo: Path) -> list[Feature]:
-    """Read feature_list.json, with tries and the last failure from factory_state.json."""
-    path = Path(repo) / FILE
-    if not path.exists():
-        return []
+def parse(text: str) -> list[Feature]:
+    """The features in the text of a feature_list.json, with no tries."""
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(text)
     except json.JSONDecodeError as e:
         raise FeatureListError(f"{FILE} is not valid JSON: {e}") from e
     items = data.get("features") if isinstance(data, dict) else data
@@ -72,7 +69,20 @@ def load(repo: Path) -> list[Feature]:
     ids = [f.id for f in feats]
     if len(ids) != len(set(ids)):
         raise FeatureListError(f"{FILE} has duplicate ids")
-    state = load_state(repo)
+    return feats
+
+
+def load(repo: Path, state: dict[str, dict] | None = None) -> list[Feature]:
+    """Read feature_list.json, with tries and the last failure from factory_state.json.
+
+    `state` is the bookkeeping when it does not live next to the feature list
+    (state = "branch"). Left out, it is read from factory_state.json in `repo`.
+    """
+    path = Path(repo) / FILE
+    if not path.exists():
+        return []
+    feats = parse(path.read_text())
+    state = load_state(repo) if state is None else state
     for f in feats:
         if f.id in state:
             f.tries = int(state[f.id].get("tries", f.tries))
@@ -86,16 +96,19 @@ def save(repo: Path, feats: list[Feature]) -> None:
     (Path(repo) / FILE).write_text(json.dumps(payload, indent=2) + "\n")
 
 
-def load_state(repo: Path) -> dict[str, dict]:
-    path = Path(repo) / STATE_FILE
-    if not path.exists():
-        return {}
+def parse_state(text: str | None) -> dict[str, dict]:
+    """The bookkeeping in the text of a factory_state.json. Text that cannot be read gives an empty one."""
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(text or "")
     except json.JSONDecodeError:
         return {}
     feats = data.get("features", {}) if isinstance(data, dict) else {}
     return feats if isinstance(feats, dict) else {}
+
+
+def load_state(repo: Path) -> dict[str, dict]:
+    path = Path(repo) / STATE_FILE
+    return parse_state(path.read_text()) if path.exists() else {}
 
 
 def save_state(repo: Path, feats: list[Feature], results: dict[str, str] | None = None) -> None:
