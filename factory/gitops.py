@@ -185,10 +185,16 @@ def ref_sha(repo: Path, ref: str) -> str:
     return out.stdout.strip() if out.returncode == 0 else ""
 
 
+def blob(repo: Path, ref: str, path: str) -> bytes | None:
+    """One file at a ref, byte for byte as it was committed. None when the ref or the file is not there."""
+    out = subprocess.run(["git", "cat-file", "blob", f"{ref}:{path}"], cwd=repo, capture_output=True)
+    return out.stdout if out.returncode == 0 else None
+
+
 def show(repo: Path, ref: str, path: str) -> str | None:
-    """The text of one file at a ref, exactly as it was committed. None when the ref or the file is not there."""
-    out = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=repo, capture_output=True)
-    return out.stdout.decode("utf-8", errors="replace") if out.returncode == 0 else None
+    """The text of one file at a ref. None when the ref or the file is not there."""
+    data = blob(repo, ref, path)
+    return None if data is None else data.decode("utf-8", errors="replace")
 
 
 def is_ancestor(repo: Path, older: str, newer: str) -> bool:
@@ -196,24 +202,43 @@ def is_ancestor(repo: Path, older: str, newer: str) -> bool:
                           capture_output=True).returncode == 0
 
 
-def commit_files(repo: Path, branch: str, files: dict[str, str], message: str) -> str:
+def branch_problem(repo: Path, branch: str) -> str:
+    """Why git cannot keep a branch of this name here, or "" when it can.
+
+    A name can be well formed and still not fit: git keeps branches as files, so
+    a branch `a` and a branch `a/b` cannot both be there.
+    """
+    if subprocess.run(["git", "check-ref-format", "--branch", branch], cwd=repo, capture_output=True).returncode != 0:
+        return f"git does not take {branch!r} as a branch name"
+    if ref_sha(repo, f"refs/heads/{branch}"):
+        return ""
+    for other in git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads", check=False).splitlines():
+        if other.startswith(branch + "/") or branch.startswith(other + "/"):
+            return f"the branch {other} is in the way: git cannot keep {other} and {branch} side by side"
+    return ""
+
+
+def commit_files(repo: Path, branch: str, files: dict[str, bytes | str], message: str) -> str:
     """Commit these files, and nothing else, to a branch, and return the new commit.
 
     The commit is built with git plumbing. Nothing is checked out, so the working
     tree, the index and HEAD stay as they are. The branch is made when it is not
     there. When the files are the same as in the last commit, no commit is made.
     """
-    def plumb(*args: str, text: str | None = None) -> str:
+    def plumb(*args: str, data: bytes | None = None) -> str:
         out = subprocess.run(["git", "-c", "user.name=software-factory", "-c", "user.email=factory@localhost", *args],
-                             cwd=repo, input=text, capture_output=True, text=True)
+                             cwd=repo, input=data, capture_output=True)
         if out.returncode != 0:
-            raise RuntimeError(f"git {args[0]} failed: {out.stderr.strip()}")
-        return out.stdout.strip()
+            raise RuntimeError(f"git {args[0]} failed: {out.stderr.decode(errors='replace').strip()}")
+        return out.stdout.decode().strip()
 
     ref = f"refs/heads/{branch}"
     parent = ref_sha(repo, ref)
-    rows = [f"100644 blob {plumb('hash-object', '-w', '--stdin', text=text)}\t{name}" for name, text in sorted(files.items())]
-    tree = plumb("mktree", text="".join(row + "\n" for row in rows))
+    rows = []
+    for name, content in sorted(files.items()):
+        content = content.encode() if isinstance(content, str) else content
+        rows.append(f"100644 blob {plumb('hash-object', '-w', '--stdin', data=content)}\t{name}\n")
+    tree = plumb("mktree", data="".join(rows).encode())
     if parent and plumb("rev-parse", f"{parent}^{{tree}}") == tree:
         return parent
     commit = plumb("commit-tree", tree, "-m", message, *(["-p", parent] if parent else []))
@@ -236,17 +261,24 @@ def ask_remote(repo: Path, *args: str, timeout: float = REMOTE_TIMEOUT_S) -> tup
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     proc = subprocess.Popen(["git", *args], cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    def end() -> None:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except (AttributeError, OSError):
             proc.kill()
         proc.communicate()
+
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        end()
         return False, "", f"no answer after {timeout:.0f} seconds"
+    except BaseException:   # Ctrl-C does not reach a process in its own session: end it before going on
+        end()
+        raise
     lines = [line.strip() for line in err.splitlines() if line.strip()]
-    return proc.returncode == 0, out.strip(), lines[-1][:300] if lines else ""
+    said = next((line for line in lines if line.startswith(("fatal:", "error:"))), lines[-1] if lines else "")
+    return proc.returncode == 0, out.strip(), said[:300]
 
 
 def remote_heads(repo: Path, remote: str, patterns: list[str]) -> tuple[dict[str, str] | None, str]:

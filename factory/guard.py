@@ -520,15 +520,59 @@ GIT_GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", 
 PUSH_WITH_VALUE = {"-o", "--push-option", "--receive-pack", "--exec", "--repo", "--recurse-submodules"}
 
 
-# git commands that read a branch and cannot move it, delete it or write to it
-GIT_BRANCH_READERS = {"log", "show", "diff", "cat-file", "ls-tree", "rev-parse", "rev-list", "merge-base", "ls-remote",
-                      "for-each-ref", "show-ref", "grep", "blame", "shortlog", "describe", "name-rev"}
+# git commands that can move, delete, rewrite or check out a branch that they name
+GIT_BRANCH_WRITERS = {"push", "send-pack", "http-push", "fetch", "pull", "branch", "update-ref", "symbolic-ref",
+                      "checkout", "switch", "worktree", "rebase", "subtree", "replace", "filter-branch", "filter-repo"}
+GIT_TRANSFERS = {"fetch", "pull"}   # these write only what stands after the colon of a refspec
 
 
-def _names_branch(word: str, branch: str) -> bool:
-    """Does this word of a git command point at `branch`? It may be written as origin/x, refs/heads/x, HEAD:x,
-    x:file, x~1 or main..x. A longer name that only holds it, such as x-notes, is another branch."""
-    return bool(re.search(r"(^|[/:+^~@]|\.\.)" + re.escape(branch) + r"($|[:^~@]|\.\.)", word))
+def _names_branch(word: str, branch: str, remotes: tuple[str, ...] | list[str] = ()) -> bool:
+    """Does this word of a git command point at `branch`?
+
+    The branch may be written as x, origin/x, refs/heads/x, HEAD:x, +x, x~1, main..x or --opt=x, and a
+    refspec may reach it with a star, as in refs/heads/fac*. A longer name that only holds the
+    same letters, such as x-notes, fix/x or docs/x.md, is another branch or a file.
+    """
+    spaces = ["refs/heads/", "heads/"]
+    for remote in remotes:
+        spaces += [f"refs/remotes/{remote}/", f"remotes/{remote}/", f"{remote}/"]
+    spellings = [branch] + [space + branch for space in spaces]
+    for part in re.split(r"\.{2,3}|[:+^=]", word):           # the sides of a refspec, of a range or of an option
+        name = re.split(r"[~@]", part, maxsplit=1)[0]        # x~1 and x@{1} are still x
+        if "*" in name:
+            star = re.compile(".*".join(re.escape(piece) for piece in name.split("*")))
+            if any(star.fullmatch(spelling) for spelling in spellings):
+                return True
+        elif name in spellings:
+            return True
+    return False
+
+
+def _check_state_branch(sub: str, rest: list[str], policy: Policy) -> Verdict:
+    """state = "branch": no agent may move, delete, rewrite or check out the branch that holds the run log.
+
+    An agent that could do that could give itself new tries, or hand the next builder a run log of its own.
+    Reading the branch is fine, and so is any git command that cannot touch a branch by naming it.
+    """
+    ref = policy.state_ref
+    if sub == "fast-import" or (sub == "update-ref" and "--stdin" in rest):
+        return _block(f"git {sub} that takes its orders from a pipe, which the guard cannot read. "
+                      f"The branch {ref} holds the factory's run log and must stay as it is")
+    if sub not in GIT_BRANCH_WRITERS:
+        return Verdict(True)
+    words = rest[:rest.index("--")] if "--" in rest else rest   # after a bare -- come file paths
+    for word in words:
+        if "$" in word or "`" in word:
+            return _block(f"git {sub} with a variable in it, which the guard cannot read. Write the branch out: "
+                          f"the branch {ref} holds the factory's run log and must stay as it is")
+        if sub in GIT_TRANSFERS:
+            if ":" not in word:
+                continue
+            word = word.partition(":")[2]
+        if _names_branch(word, ref, policy.remotes):
+            return _block(f"the branch {ref} holds the factory's run log. "
+                          "Read it with git show or git log, and leave it as it is")
+    return Verdict(True)
 
 
 def _git_subcommand(words: list[str]) -> tuple[str, list[str]]:
@@ -551,9 +595,10 @@ def _check_git(words: list[str], policy: Policy, read_only: bool) -> Verdict:
         return Verdict(True)
     if read_only and sub in INSPECTOR_GIT:
         return Verdict(False, READ_ONLY_MSG)
-    if policy.state_ref and sub not in GIT_BRANCH_READERS and any(_names_branch(w, policy.state_ref) for w in rest):
-        return _block(f"the branch {policy.state_ref} holds the factory's run log. "
-                      "Read it with git show or git log, and leave it as it is")
+    if policy.state_ref:
+        verdict = _check_state_branch(sub, rest, policy)
+        if not verdict.allowed:
+            return verdict
     mains = policy.main_branches()
     if sub == "push":
         opts, args, i = [], [], 0

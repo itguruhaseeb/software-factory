@@ -30,7 +30,10 @@ def workspace_config(repo: Path) -> Config:
     the plan in the app. So its run log stays in the workspace, whatever the project sets for its CI runs.
     """
     cfg = Config.load(repo)
-    cfg.state = "base"
+    if cfg.state == "branch":
+        # The workspace is a clone of the project, so its remote is the project. The guard still keeps
+        # every agent off the branch that holds the project's own run log.
+        cfg.state, cfg.guarded_branch = "base", cfg.state_branch
     return cfg
 
 

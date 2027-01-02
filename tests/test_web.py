@@ -210,3 +210,9 @@ def test_a_request_keeps_its_run_log_in_its_workspace_when_the_project_has_a_sta
     assert [f["tries"] for f in api["plan"]] == [1, 2, 3]
     assert "PLAN wrote 3 features" in (space / "progress.md").read_text()       # the log is a file in the workspace
     assert not G.branch_exists(space, "factory-state") and G.show(project, "factory-state", "progress.md") == "# The log of CI\n"
+    # the workspace's remote is the project, so the guard still keeps agents off the project's state branch
+    from factory.guard import check_tool
+    from factory.web.jobs import workspace_config
+    policy = workspace_config(space).policy("builder", space)
+    assert policy.state_ref == "factory-state"
+    assert not check_tool("Bash", {"command": "git push origin HEAD:factory-state"}, policy=policy).allowed

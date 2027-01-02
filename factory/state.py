@@ -51,14 +51,16 @@ class RunState:
         if not self.on_branch:
             path = self.repo / name
             return path.read_text() if path.exists() else None
+        return G.show(self.repo, self._ref(), name)
+
+    def _ref(self) -> str:
+        """Where the run log was last saved: the state branch, here or as this clone last saw it on the remote."""
         mine = G.ref_sha(self.repo, f"refs/heads/{self.cfg.state_branch}")
         theirs = G.ref_sha(self.repo, f"refs/remotes/{self.cfg.remote}/{self.cfg.state_branch}")
         if theirs and (not mine or G.is_ancestor(self.repo, mine, theirs)):
             mine = theirs   # this clone fetched runs that it has not taken over yet
-        if mine:
-            return G.show(self.repo, mine, name)
         # no state branch yet: a repository that used state = "base" before keeps its run log and its tries
-        return G.show(self.repo, self.cfg.base_branch, name)
+        return mine or self.cfg.base_branch
 
     def features(self, during_run: bool = False) -> list[F.Feature]:
         """The feature list with its tries. During a run they come from the working copies."""
@@ -85,6 +87,10 @@ class RunState:
         if not self.on_branch:
             return
         branch, remote = self.cfg.state_branch, self.cfg.remote
+        problem = G.branch_problem(self.repo, branch)
+        if problem:   # found now, not after the agents were paid and the run log cannot be saved
+            raise StateError(f"state_branch = {branch!r} cannot be used here: {problem}. "
+                             "Set another state_branch in factory.toml.")
         if G.has_remote(self.repo, remote):
             heads, why = G.remote_heads(self.repo, remote, [f"refs/heads/{branch}", "refs/heads/factory/*"])
             if heads is None:
@@ -96,13 +102,16 @@ class RunState:
             theirs = heads.get(branch, "")
             if theirs:
                 self._take(theirs)
+            else:   # the remote has no such branch (any more): what this clone once saw there is out of date
+                G.git(self.repo, "update-ref", "-d", f"refs/remotes/{remote}/{branch}", check=False)
         self.dir.mkdir(parents=True, exist_ok=True)
-        for name in FILES:
-            text = self.saved(name)
-            if text is None:
+        ref = self._ref()
+        for name in FILES:   # byte for byte, so nothing in the log changes by being read and saved again
+            data = G.blob(self.repo, ref, name)
+            if data is None:
                 (self.dir / name).unlink(missing_ok=True)
             else:
-                (self.dir / name).write_text(text)
+                (self.dir / name).write_bytes(data)
 
     def _take(self, theirs: str) -> None:
         """Move the local state branch to the remote one, unless this clone holds runs that were not pushed yet."""
@@ -114,6 +123,7 @@ class RunState:
             if not theirs:
                 raise StateError(f'state = "branch": the branch {branch} could not be fetched from {remote} '
                                  f'({why or "no reason given"}). Run again when the remote can be reached.')
+        G.git(self.repo, "update-ref", f"refs/remotes/{remote}/{branch}", theirs, check=False)
         mine = G.ref_sha(self.repo, local)
         if not mine or G.is_ancestor(self.repo, mine, theirs):
             G.git(self.repo, "update-ref", local, theirs)
@@ -123,18 +133,26 @@ class RunState:
                 f"not here. Keep one of the two. To keep the remote one: git branch -f {branch} {remote}/{branch}. "
                 f"To keep this one, push it over the remote one by hand.")
 
-    def commit(self, message: str) -> None:
-        """Save the run log: a commit on the base branch, or on the state branch with nothing checked out."""
+    def commit(self, message: str, names: tuple[str, ...] = FILES) -> None:
+        """Save the run log: a commit on the base branch, or on the state branch with nothing checked out.
+
+        `names` limits what a commit on the base branch adds. The state branch always gets both files.
+        """
         if not self.on_branch:
-            for name in FILES:   # one by one: a file that is not there yet must not stop the other
+            for name in names:   # one by one: a file that is not there yet must not stop the other
                 if (self.repo / name).exists():
                     G.git(self.repo, "add", name, check=False)
             G.git(self.repo, "-c", "user.name=software-factory", "-c", "user.email=factory@localhost",
                   "commit", "-m", message, check=False)
             return
-        files = {name: (self.dir / name).read_text() for name in FILES if (self.dir / name).exists()}
-        if files:
+        files = {name: (self.dir / name).read_bytes() for name in FILES if (self.dir / name).exists()}
+        if not files:
+            return
+        try:
             G.commit_files(self.repo, self.cfg.state_branch, files, message)
+        except RuntimeError as e:
+            raise StateError(f"The run log could not be saved on the branch {self.cfg.state_branch}: {e}. "
+                             f"It is still in {self.dir}.") from e
 
 
 def features(repo: Path, cfg: Config) -> list[F.Feature]:

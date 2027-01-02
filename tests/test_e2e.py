@@ -624,6 +624,7 @@ def _protected_remote(tmp_path: Path) -> Path:
     git(_project(tmp_path / "seed"), "push", "-q", str(remote), "main")
     (remote / "hooks" / "pre-receive").write_text(REFUSE_MAIN)
     (remote / "hooks" / "pre-receive").chmod(0o755)
+    _remote(remote, "config", "core.hooksPath", str(remote / "hooks"))       # whatever this machine sets for all repositories
     return remote
 
 
@@ -839,7 +840,7 @@ def test_a_remote_that_does_not_answer_stops_the_run_before_any_agent(tmp_path, 
     git(job.repo, "config", "remote.origin.url", str(tmp_path / "gone.git"))
     assert job.run(REQUEST) == EXIT_NOT_READY
     err = capsys.readouterr().err
-    assert 'state = "branch": the remote origin did not answer' in err and "No agent ran." in err
+    assert 'state = "branch": the remote origin did not answer (fatal:' in err and "No agent ran." in err
     assert job.line.audit() == [] and not git(job.repo, "branch", "--list", "factory/*")
 
 
@@ -883,6 +884,63 @@ def test_moving_to_a_state_branch_keeps_the_run_log_and_the_tries(tmp_path):
     assert log.count("PASS F001") == 1 and "FAIL F002" in log and "PASS F002" in log   # the old lines came along
     assert git(repo, "diff", "--name-only", "main...factory/F002").split() == \
         ["feature_list.json", "tally/dates.py", "tests/test_dates.py"]       # the branch still leaves the old log alone
+
+
+def test_a_state_branch_that_git_cannot_keep_stops_the_run_before_any_agent(tmp_path, capsys):
+    """The name is well formed, but a branch of this repository is in its way. Found after the run, the log would be lost."""
+    repo = _project(tmp_path / "clash")
+    git(repo, "branch", "factory-state/notes")
+    ln = Line(repo, script({}))
+    assert ln.run(REQUEST) == EXIT_NOT_READY
+    err = capsys.readouterr().err
+    assert "state_branch = 'factory-state' cannot be used here: the branch factory-state/notes is in the way" in err
+    assert "No agent ran." in err and ln.audit() == []
+
+
+def test_a_run_log_that_cannot_be_saved_is_said_out_loud(tmp_path, capsys, monkeypatch):
+    repo = _project(tmp_path / "lost")
+    ln = Line(repo, script({}), max_features_per_run=1)
+    assert ln.run(REQUEST) == EXIT_OK
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge the plan", "factory/plan")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("git update-ref failed: cannot lock ref")
+    monkeypatch.setattr(G, "commit_files", broken)
+    assert ln.run() == EXIT_NOT_READY                                         # F001 passed, but the next run would not know
+    err = capsys.readouterr().err
+    assert "The run log could not be saved on the branch factory-state" in err and ".factory/state" in err
+    monkeypatch.undo()
+    assert {f.id: f.tries for f in S.features(repo, ln.cfg())} == {"F001": 0, "F002": 0, "F003": 0}
+
+
+def test_a_planner_that_commits_its_own_plan_is_taken_as_it_is(tmp_path, capsys):
+    """Some planners commit what they wrote. The plan must not be lost because nothing is left to commit."""
+    repo = _project(tmp_path / "eager")
+    commit = {"tool": "Bash", "command": "git add feature_list.json progress.md && "
+                                         "git -c user.name=planner -c user.email=planner@localhost commit -q -m 'my plan'"}
+    eager = script({})
+    eager["planner"] = {"actions": PLAN["actions"] + [commit]}
+    ln = Line(repo, eager)
+    assert ln.run(REQUEST) == EXIT_OK
+    assert [r["blocked"] for r in ln.audit()] == [False, False, False]
+    assert git(repo, "log", "--format=%s", "main..factory/plan").split("\n") == ["factory: plan 3 features", "my plan"]
+    assert git(repo, "diff", "--name-only", "main...factory/plan").split() == ["feature_list.json"]   # the log is not in it
+    capsys.readouterr()
+    assert main(["pr-body", "plan", "--repo", str(repo)]) == 0
+    body = capsys.readouterr().out
+    assert "A plan with 3 features" in body and "> " + REQUEST in body
+    assert "Plan written. Nothing built yet." in git(repo, "show", "factory-state:progress.md")
+
+
+def test_the_planner_adds_to_the_run_log_and_never_doubles_it():
+    from factory.orchestrator import added_text
+    old = "# Progress\n\n- 1 PLAN wrote 3 features\n- 2 PASS F001\n"
+    assert added_text(old, old + "Plan written.\n") == "Plan written.\n"
+    assert added_text("", "# Progress\nPlan written.\n") == "# Progress\nPlan written.\n"
+    assert added_text(old, old) == ""
+    # a planner that wrote a line above the old log: only its own lines are taken, not the whole log again
+    assert added_text(old, "Second plan.\n" + old + "Plan written.\n") == "Second plan.\nPlan written.\n"
+    assert added_text(old, "A log of my own\n") == "A log of my own\n"
 
 
 def test_a_feature_may_not_take_the_branch_of_the_plan(tmp_path, capsys):

@@ -255,23 +255,35 @@ async def plan_on_branch(repo: Path, request: str, cfg: Config, budget: RunBudge
         feats = _usable_plan(wt, res)
         after = _read(wt / LOG_FILE)
         with log.open("a") as f:
-            f.write(after[len(before):] if after.startswith(before) else after)
+            f.write(added_text(before, after))
+        G.stay_on_branch(wt, PLAN_BRANCH)                       # a planner that made a branch of its own
         G.restore_owned(wt, cfg.base_branch, list(STATE_FILES))
         for name in PLAN_FILES:
             if name not in STATE_FILES and (wt / name).exists():
                 G.git(wt, "add", name, check=False)
         said = request.strip()[:4000]
-        try:
-            G.git(wt, "-c", "user.name=software-factory", "-c", "user.email=factory@localhost", "commit",
-                  "-m", f"factory: plan {len(feats)} features", *(["-m", f"Request:\n{said}"] if said else []))
-        except RuntimeError as e:
-            raise PlanError(f"The plan could not be committed on {PLAN_BRANCH}: {e}") from e
+        # --allow-empty: a planner that already committed its plan still gets the commit that carries the request
+        done = subprocess.run(["git", "-c", "user.name=software-factory", "-c", "user.email=factory@localhost", "commit",
+                               "--allow-empty", "-m", f"factory: plan {len(feats)} features",
+                               *(["-m", f"Request:\n{said}"] if said else [])], cwd=wt, capture_output=True, text=True)
+        if done.returncode != 0 or not G.exists_at(wt, "HEAD", F.FILE):
+            why = (done.stderr or done.stdout).strip().splitlines()[-1:] or [f"{F.FILE} is not in the commit"]
+            raise PlanError(f"The plan could not be committed on {PLAN_BRANCH}: {why[0]}")
         kept = True
         return res, feats
     finally:
         G.remove_worktree(repo, wt)
         if not kept:
             G.delete_branch(repo, PLAN_BRANCH)
+
+
+def added_text(before: str, after: str) -> str:
+    """What a planner added to a copy of the run log. Lines that were there before are not taken twice."""
+    if after.startswith(before):
+        return after[len(before):]
+    old = set(before.splitlines())
+    fresh = [line for line in after.splitlines() if line not in old]
+    return "".join(line + "\n" for line in fresh)
 
 
 def _merge_and_regate(repo: Path, branch: str, feature_id: str, cfg: Config, base_start: str) -> tuple[bool, str]:
@@ -526,7 +538,7 @@ def _plan_waits_now(repo: Path, cfg: Config, store: RunState, plan_run: RunResul
     """state = "branch": the end of a run that wrote the plan. Nothing is built before a person merges it."""
     log_progress(store.dir, f"PLAN wrote {len(feats)} features, all failing. The plan waits for review on {PLAN_BRANCH}.")
     write_cost_report(store.dir, [("plan", plan_run, True)])
-    store.commit("factory: plan")
+    saved = _save_log(store, "factory: plan")
     print(f"PLAN {len(feats)} features, on the branch {PLAN_BRANCH}. Open a pull request for it into "
           f"{cfg.base_branch}: `factory pr-body plan` prints the text. Nothing is built until it is merged.")
     missing = G.not_committed(repo, PLAN_BRANCH, cfg.gate_files)
@@ -536,7 +548,17 @@ def _plan_waits_now(repo: Path, cfg: Config, store: RunState, plan_run: RunResul
               "before you merge, or no builder can start.", file=sys.stderr)
     print(f"Spent about {plan_run.cost:.2f} USD on the plan. Run budget: {cfg.run_budget_usd:.2f} USD.")
     notify(write_summary(repo, cfg, [], plan_run.cost, started, plan={"features": len(feats), "branch": PLAN_BRANCH}))
-    return EXIT_OK
+    return EXIT_OK if saved else EXIT_NOT_READY
+
+
+def _save_log(store: RunState, message: str) -> bool:
+    """Commit the run log. A log that cannot be saved is said out loud: the next run would not know this one."""
+    try:
+        store.commit(message)
+        return True
+    except StateError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return False
 
 
 async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int:
@@ -616,7 +638,7 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
         if plan_run:   # the plan is committed and the planner was paid: keep its cost in the run log
             log_progress(store.dir, f"STOP no builder ran: the test setup is not on {cfg.base_branch} ({', '.join(missing)}).")
             write_cost_report(store.dir, [("plan", plan_run, True)])
-            store.commit("factory: run log")
+            store.commit("factory: run log", names=(LOG_FILE,))
         return EXIT_NOT_READY
 
     sem = asyncio.Semaphore(cfg.parallel_builders)
@@ -668,7 +690,9 @@ async def run(repo: Path, request: str | None, cfg: Config | None = None) -> int
     write_cost_report(store.dir, ([("plan", plan_run, True)] if plan_run else [])
                       + [(o.feature_id, r, o.ok) for o in built for r in runs[o.feature_id]])
     F.save_state(store.dir, feats, {o.feature_id: "pass" if o.ok else "fail" for o in built})
-    store.commit("factory: run log")
+    saved = _save_log(store, "factory: run log")
     print(f"Spent about {total:.2f} USD on {len(built)} features. Run budget: {cfg.run_budget_usd:.2f} USD.")
     notify(write_summary(repo, cfg, outcomes, total, started))
+    if not saved:
+        return EXIT_NOT_READY
     return EXIT_OK if all(o.ok for o in built) else EXIT_FEATURE_FAILED

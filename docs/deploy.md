@@ -117,7 +117,7 @@ What changes:
 What you set up:
 
 - Leave `factory-state` and `factory/*` out of your branch protection, so the workflow can push them. If the state branch cannot be pushed, the last step of the action fails and says so. The pull requests of that run are still opened.
-- Nobody reviews `factory-state`, and every builder reads the run log on it. So let only the workflow push to that branch, for example with a ruleset on GitHub. That rule is the wall. Inside a run, the guard refuses every git command of an agent that names the branch, unless the command only reads. Like the rest of the guard, it reads commands, not script files.
+- Nobody reviews `factory-state`, and every builder reads the run log on it. Keep other people off it: on GitHub, a ruleset can let only the workflow push to that branch. That rule does not stop an agent inside the job, because the agent works with the job's own access. There the guard is the check. It refuses a git command of an agent that could move, delete or check out the branch, when the command names the branch or reaches it with a star in a refspec. Reading the branch stays allowed. Like the rest of the guard, it reads commands, not script files, so it is not a wall: [SECURITY.md](../SECURITY.md) says what a wall takes.
 - `merge = "local"` does not go with this mode. `factory.toml` is refused when both are set.
 
 Moving a repository that already ran with `state = "base"`: the first run in the new mode starts from the `progress.md` and `factory_state.json` on the base branch, so the run log and the tries come along. After that run you can delete the two files from the base branch with a pull request.
@@ -247,7 +247,7 @@ All keys go under `[factory]`, except the settings of the web app, which go unde
 | `base_branch` | `main` | The branch work starts from |
 | `remote` | `origin` | The remote that holds review branches |
 | `state` | `base` | Where the run log lives. `base` commits `progress.md` and `factory_state.json` to `base_branch`. `branch` keeps them on `state_branch` and sends the plan as a pull request, so the factory commits nothing to `base_branch`. It needs `merge = "branch"`. See [a base branch that takes pull requests only](#a-base-branch-that-takes-pull-requests-only) |
-| `state_branch` | `factory-state` | The branch for `state = "branch"`. The factory owns it, and no agent may write to it. Not a name under `factory/`, and not the base branch |
+| `state_branch` | `factory-state` | The branch for `state = "branch"`. The factory owns it, and the guard keeps agents from moving it. Not `factory` or a name under `factory/`, and not the base branch |
 | `agent` | `claude` | `claude`, `scripted`, or `module:function` |
 | `agent_script` | unset | Script file for `scripted` |
 | `allowed_registries` | PyPI, npm, Yarn | Package hosts installs may use |
